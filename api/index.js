@@ -1,3 +1,4 @@
+
 // ============================================================
 // api/index.js
 // SCHOOL MANAGEMENT SYSTEM - API ENTRY POINT
@@ -13,6 +14,7 @@
 // - Secure authenticated uploads
 // - Result PIN Management
 // - School Bills Management
+// - Teacher CA Push Test Results
 // ============================================================
 
 require('dotenv').config();
@@ -435,6 +437,14 @@ const resultPinRoutes = require('../routes/resultPinRoutes');
 const billRoutes = require('../routes/bills');
 
 // ============================================================
+// TEACHER CA PUSH ROUTES
+// ============================================================
+
+// POST /api/teacher-ca/push-test-results
+
+const teacherCaPushRoutes = require('../routes/teacherCaPushRoutes');
+
+// ============================================================
 // 12. AI LESSON NOTE ROUTES - GROQ
 // ============================================================
 
@@ -527,9 +537,25 @@ app.use('/admin/ca', adminCaRoutes);
 
 app.use('/admin/result-pins', resultPinRoutes);
 
-// School bills management
-// /bills/categories, /bills/items, /bills/class-bills,
-// /bills/students/:id/bill, /bills/summary
+// ============================================================
+// TEACHER CA PUSH ROUTES
+// ============================================================
+
+// POST /api/teacher-ca/push-test-results
+// Authenticated teacher pushes test results.
+
+app.use('/api/teacher-ca', teacherCaPushRoutes);
+
+// ============================================================
+// SCHOOL BILLS MANAGEMENT
+// ============================================================
+
+// /bills/categories
+// /bills/items
+// /bills/class-bills
+// /bills/students/:id/bill
+// /bills/summary
+
 app.use('/bills', billRoutes);
 
 // Attendance
@@ -645,6 +671,7 @@ app.use((err, req, res, next) => {
         message: err.message || 'Internal Server Error'
 
     });
+
 });
 
 // ============================================================
@@ -698,6 +725,7 @@ const initializeSuperAdmin = async () => {
             console.log(
                 '✅ Default SuperAdmin created successfully!'
             );
+
         } else {
 
             console.log(
@@ -792,6 +820,7 @@ if (isServerless) {
                 });
             }
         }
+
     });
 
 }
@@ -833,6 +862,10 @@ if (!isServerless) {
 
                 console.log(
                     '💰 School Bills routes registered at /bills'
+                );
+
+                console.log(
+                    '📤 Teacher CA Push route registered at /api/teacher-ca'
                 );
 
                 console.log(
