@@ -54,18 +54,25 @@ model Admin {
   questions             Question[]
   questionSets          QuestionSet[]
   submissions           StudentSubmission[]
-  attendances           Attendance[]
-  continuousAssessments ContinuousAssessment[]
-  gradingSystems        GradingSystem[]
-  classTeacherComments  ClassTeacherComment[]
-  teacherComments       TeacherComment[]
-  principalComments     PrincipalComment[]
-  resultAccessSchedules ResultAccessSchedule[]
-  schoolOpenDays        SchoolOpenDays[]
-  siteInformation       SiteInformation?
-  teacherAssignments    TeacherAssignment[]
-  resultPins            ResultPin[]
-  testAttempts          TestAttempt[]
+  attendances            Attendance[]
+  continuousAssessments  ContinuousAssessment[]
+  gradingSystems         GradingSystem[]
+  classTeacherComments   ClassTeacherComment[]
+  teacherComments        TeacherComment[]
+  principalComments      PrincipalComment[]
+  resultAccessSchedules  ResultAccessSchedule[]
+  schoolOpenDays         SchoolOpenDays[]
+  siteInformation        SiteInformation?
+  teacherAssignments     TeacherAssignment[]
+  resultPins             ResultPin[]
+  testAttempts           TestAttempt[]
+
+  // Bills Management Relations
+  billCategories   BillCategory[]
+  billItems        BillItem[]
+  classBills       ClassBill[]
+  classBillItems   ClassBillItem[]
+  studentBillItems StudentBillItem[]
 
   networkSettings Json?
 }
@@ -123,9 +130,9 @@ model SiteInformation {
 // ============================================================
 
 model Subject {
-  id          Int      @id @default(autoincrement())
-  adminId     Int
-  admin       Admin    @relation(fields: [adminId], references: [id])
+  id      Int   @id @default(autoincrement())
+  adminId Int
+  admin   Admin @relation(fields: [adminId], references: [id])
 
   name        String
   code        String
@@ -204,6 +211,9 @@ model Class {
 
   eNoteWeeks ENoteWeek[]
 
+  // Bills Management Relations
+  classBills ClassBill[]
+
   @@unique([adminId, name, level, section, session])
   @@index([adminId])
 }
@@ -242,6 +252,9 @@ model Student {
   resultPins   ResultPin[]
   testAttempts TestAttempt[]
 
+  // Bills Management Relations
+  studentBillItems StudentBillItem[]
+
   @@unique([adminId, admissionNumber])
   @@index([adminId])
 }
@@ -262,6 +275,9 @@ model Session {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  // Bills Management Relations
+  classBills ClassBill[]
 
   @@unique([adminId, name])
   @@index([adminId])
@@ -287,6 +303,9 @@ model Term {
 
   eNoteWeeks    ENoteWeek[]
   aiLessonNotes AILessonNote[]
+
+  // Bills Management Relations
+  classBills ClassBill[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -658,8 +677,9 @@ model ENoteWeek {
   teacherId Int?
   adminId   Int
 
-  termId Int
-  term   Term @relation(fields: [termId], references: [id], onDelete: Cascade)
+  // Optional to preserve existing records with NULL termId.
+  termId Int?
+  term   Term? @relation(fields: [termId], references: [id], onDelete: Cascade)
 
   class   Class    @relation(fields: [classId], references: [id], onDelete: Cascade)
   teacher Teacher? @relation(fields: [teacherId], references: [id], onDelete: Cascade)
@@ -821,7 +841,6 @@ model NERDCCurriculum {
   @@index([classLevel, subject, term])
 }
 
-
 // ============================================================
 // 30. AI GENERATED LESSON NOTES
 // ============================================================
@@ -868,14 +887,8 @@ model AILessonNote {
   title   String
   content Json
 
-  // ==========================================================
-  // CLOUDINARY PDF DOCUMENT
-  // ==========================================================
-
-  // Secure Cloudinary PDF URL
-  pdfUrl String?
-
-  // Cloudinary public ID used to retrieve/delete the PDF
+  // Cloudinary PDF document
+  pdfUrl      String?
   pdfPublicId String?
 
   // PDF metadata
@@ -894,10 +907,6 @@ model AILessonNote {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  // ==========================================================
-  // INDEXES
-  // ==========================================================
-
   @@index([adminId, teacherId])
   @@index([adminId, createdByRole])
   @@index([adminId, classId, subjectId])
@@ -907,4 +916,132 @@ model AILessonNote {
   @@index([curriculumId])
   @@index([adminId, status])
   @@index([pdfPublicId])
+}
+
+// ============================================================
+// 31. BILLS MANAGEMENT
+// Bill categories -> bill items library -> class bills
+// (session + term, carries school name) -> personal student
+// bill items
+// ============================================================
+
+model BillCategory {
+  id          Int      @id @default(autoincrement())
+  adminId     Int
+  name        String
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  admin Admin      @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  items BillItem[]
+
+  @@unique([adminId, name])
+  @@index([adminId])
+}
+
+model BillItem {
+  id            Int      @id @default(autoincrement())
+  adminId       Int
+  categoryId    Int
+  name          String
+  description   String?
+  defaultAmount Float?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  category         BillCategory      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  admin            Admin             @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  classBillItems   ClassBillItem[]
+  studentBillItems StudentBillItem[]
+
+  @@unique([adminId, categoryId, name])
+  @@index([adminId])
+}
+
+model ClassBill {
+  id          Int      @id @default(autoincrement())
+  adminId     Int
+  classId     Int
+  sessionId   Int
+  termId      Int
+  schoolName  String
+  sessionName String
+  termName    String
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  admin            Admin             @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  class            Class             @relation(fields: [classId], references: [id], onDelete: Cascade)
+  session          Session           @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  term             Term              @relation(fields: [termId], references: [id], onDelete: Cascade)
+  items            ClassBillItem[]
+  studentBillItems StudentBillItem[]
+
+  @@unique([adminId, classId, sessionId, termId])
+  @@index([adminId])
+  @@index([termId])
+}
+
+model ClassBillItem {
+  id          Int      @id @default(autoincrement())
+  adminId     Int
+  classBillId Int
+  billItemId  Int
+  amount      Float
+  createdAt   DateTime @default(now())
+
+  admin     Admin     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  classBill ClassBill @relation(fields: [classBillId], references: [id], onDelete: Cascade)
+  billItem  BillItem  @relation(fields: [billItemId], references: [id], onDelete: Cascade)
+
+  @@unique([classBillId, billItemId])
+  @@index([adminId])
+  @@index([classBillId])
+}
+
+model StudentBillItem {
+  id          Int      @id @default(autoincrement())
+  adminId     Int
+  classBillId Int
+  studentId   Int
+  billItemId  Int
+  amount      Float
+  note        String?
+  createdAt   DateTime @default(now())
+
+  admin     Admin     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  classBill ClassBill @relation(fields: [classBillId], references: [id], onDelete: Cascade)
+  student   Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  billItem  BillItem  @relation(fields: [billItemId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, classBillId, billItemId])
+  @@index([adminId])
+  @@index([classBillId])
+  @@index([studentId])
+}
+
+// ============================================================
+// MOBILE SYNC EVENT
+// Prevents the same mobile event from being processed twice.
+// ============================================================
+
+model MobileSyncEvent {
+  id         Int      @id @default(autoincrement())
+  adminId    Int
+  eventId    String
+  userId     Int
+  role       String
+  entityType String
+  operation  String
+  result     Json?
+  createdAt  DateTime @default(now())
+
+  @@unique([adminId, eventId])
+  @@index([adminId, createdAt])
+  @@index([adminId, entityType])
+  @@index([userId, role])
 }

@@ -1,4 +1,3 @@
-
 // ============================================================
 // api/index.js
 // SCHOOL MANAGEMENT SYSTEM - API ENTRY POINT
@@ -13,6 +12,7 @@
 // - Groq AI Lesson Notes
 // - Secure authenticated uploads
 // - Result PIN Management
+// - School Bills Management
 // ============================================================
 
 require('dotenv').config();
@@ -427,6 +427,14 @@ const eNoteRoutes = require('../routes/eNoteRoutes');
 const resultPinRoutes = require('../routes/resultPinRoutes');
 
 // ============================================================
+// SCHOOL BILLS MANAGEMENT ROUTES
+// Categories, bill items library, class bills
+// (session + term) and student bill items
+// ============================================================
+
+const billRoutes = require('../routes/bills');
+
+// ============================================================
 // 12. AI LESSON NOTE ROUTES - GROQ
 // ============================================================
 
@@ -518,6 +526,11 @@ app.use('/continuous-assessments', continuousAssessmentRoutes);
 app.use('/admin/ca', adminCaRoutes);
 
 app.use('/admin/result-pins', resultPinRoutes);
+
+// School bills management
+// /bills/categories, /bills/items, /bills/class-bills,
+// /bills/students/:id/bill, /bills/summary
+app.use('/bills', billRoutes);
 
 // Attendance
 app.use('/attendance', attendanceRoutes);
@@ -816,6 +829,10 @@ if (!isServerless) {
 
                 console.log(
                     '🔄 Synchronization routes registered at /sync'
+                );
+
+                console.log(
+                    '💰 School Bills routes registered at /bills'
                 );
 
                 console.log(
