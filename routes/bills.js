@@ -1,3 +1,4 @@
+
 // ============================================================
 // routes/billRoutes.js
 // SCHOOL BILLS MANAGEMENT
@@ -5,12 +6,29 @@
 // All routes are school-scoped (adminId) and admin-only.
 // Mounted at: /bills  (see api/index.js)
 //
+// EXISTING FEATURES RETAINED:
 // - Bill categories
 // - Bill items library (grouped by category)
-// - Class bills per session + term (carries school name,
-//   session name and term name)
-// - Personal bill items per student (e.g. new uniform)
+// - Class bills per session + term
+// - Personal bill items per student
 // - Student bill summary (class items + personal items)
+// - Class bills summary
+//
+// NEW FEATURE:
+// - Complete class bills report for printing / PDF
+// - All classes or one selected class
+// - School name, session, term and class information
+// - Every student in each class, including students without
+//   personal extra items
+// - Student names and admission numbers
+// - Shared class bill items
+// - Individual student personal bill items
+// - Student totals, class totals and grand total
+//
+// REPORT ENDPOINT:
+// GET /bills/reports/class-bills?sessionId=2&termId=3
+// Optional: &classId=3
+//
 // ============================================================
 
 const express = require('express');
@@ -332,7 +350,13 @@ router.get('/items', async (req, res) => {
         const where = { adminId: req.adminId };
 
         if (req.query.categoryId) {
-            where.categoryId = toInt(req.query.categoryId);
+            const categoryId = toInt(req.query.categoryId);
+
+            if (!categoryId) {
+                return badRequest(res, 'Invalid category id');
+            }
+
+            where.categoryId = categoryId;
         }
 
         const items = await prisma.billItem.findMany({
@@ -590,6 +614,7 @@ router.post('/class-bills', async (req, res) => {
 
         if (existing) {
             const full = await getFullClassBill(req.adminId, existing.id);
+
             return res.json({
                 success: true,
                 message: 'Class bill already exists for this term',
@@ -961,12 +986,20 @@ router.get('/students/:studentId/bill', async (req, res) => {
         let classBill = null;
 
         if (req.query.classBillId) {
+
+            const classBillId = toInt(req.query.classBillId);
+
+            if (!classBillId) {
+                return badRequest(res, 'Invalid class bill id');
+            }
+
             classBill = await prisma.classBill.findFirst({
                 where: {
-                    id: toInt(req.query.classBillId),
+                    id: classBillId,
                     adminId: req.adminId
                 }
             });
+
         } else {
 
             const where = {
@@ -1157,7 +1190,401 @@ router.delete('/student-bill-items/:id', async (req, res) => {
 });
 
 // ------------------------------------------------------------
+// NEW: PRINT / PDF CLASS BILLS REPORT
+//
+// GET /bills/reports/class-bills?sessionId=2&termId=3
+// Optional: &classId=3
+//
+// Returns:
+// - School information
+// - Session and term
+// - All class bills matching the selection
+// - Every active student in each class
+// - Shared class bill items
+// - Each student's personal bill items
+// - Student totals
+// - Class totals
+// - Overall report totals
+//
+// This endpoint does not create or modify any bill records.
+// ------------------------------------------------------------
+
+router.get('/reports/class-bills', async (req, res) => {
+
+    try {
+
+        const sessionId = toInt(req.query.sessionId);
+        const termId = toInt(req.query.termId);
+        const classId = req.query.classId
+            ? toInt(req.query.classId)
+            : null;
+
+        if (!sessionId) {
+            return badRequest(res, 'A valid sessionId is required');
+        }
+
+        if (!termId) {
+            return badRequest(res, 'A valid termId is required');
+        }
+
+        if (req.query.classId && !classId) {
+            return badRequest(res, 'Invalid classId');
+        }
+
+        // Confirm that the selected session belongs to this admin.
+        const [session, term] = await Promise.all([
+            prisma.session.findFirst({
+                where: {
+                    id: sessionId,
+                    adminId: req.adminId
+                }
+            }),
+            prisma.term.findFirst({
+                where: {
+                    id: termId,
+                    adminId: req.adminId
+                }
+            })
+        ]);
+
+        if (!session) return notFound(res, 'Session not found');
+
+        if (!term) return notFound(res, 'Term not found');
+
+        if (term.sessionId !== session.id) {
+            return badRequest(
+                res,
+                'The selected term does not belong to the selected session'
+            );
+        }
+
+        // If a class is specified, verify that it belongs to this admin.
+        if (classId) {
+
+            const selectedClass = await prisma.class.findFirst({
+                where: {
+                    id: classId,
+                    adminId: req.adminId
+                }
+            });
+
+            if (!selectedClass) {
+                return notFound(res, 'Class not found');
+            }
+        }
+
+        const billWhere = {
+            adminId: req.adminId,
+            sessionId,
+            termId
+        };
+
+        if (classId) {
+            billWhere.classId = classId;
+        }
+
+        // Fetch all matching class bills and their shared bill items.
+        const bills = await prisma.classBill.findMany({
+            where: billWhere,
+            include: {
+                class: {
+                    select: {
+                        id: true,
+                        name: true,
+                        level: true,
+                        section: true
+                    }
+                },
+                items: {
+                    include: {
+                        billItem: {
+                            include: {
+                                category: {
+                                    select: { name: true }
+                                }
+                            }
+                        }
+                    },
+                    orderBy: {
+                        createdAt: 'asc'
+                    }
+                }
+            },
+            orderBy: [
+                { class: { name: 'asc' } },
+                { createdAt: 'asc' }
+            ]
+        });
+
+        // School name is used as a fallback if an older class bill
+        // does not have its schoolName snapshot populated.
+        const currentSchoolName = await getSchoolName(req.adminId);
+
+        // No bills for the selected session and term.
+        if (!bills.length) {
+
+            return res.json({
+                success: true,
+                message: 'No class bills found for the selected session and term',
+                data: {
+                    schoolName: currentSchoolName,
+                    session: {
+                        id: session.id,
+                        name: session.name
+                    },
+                    term: {
+                        id: term.id,
+                        name: term.name
+                    },
+                    generatedAt: new Date(),
+                    reportType: classId ? 'single-class' : 'all-classes',
+                    totals: {
+                        classCount: 0,
+                        studentCount: 0,
+                        classItemCount: 0,
+                        personalItemCount: 0,
+                        allClassFees: 0,
+                        allPersonalFees: 0,
+                        grandTotal: 0
+                    },
+                    classes: []
+                }
+            });
+        }
+
+        const billIds = bills.map((bill) => bill.id);
+
+        const classIds = [
+            ...new Set(bills.map((bill) => bill.classId))
+        ];
+
+        // Fetch all active students in the classes in one query.
+        // The nested personal items are restricted to the selected
+        // class bills, not to bills from other sessions or terms.
+        const students = await prisma.student.findMany({
+            where: {
+                adminId: req.adminId,
+                classId: {
+                    in: classIds
+                },
+                isDeleted: false
+            },
+            select: {
+                id: true,
+                classId: true,
+                firstName: true,
+                lastName: true,
+                admissionNumber: true,
+                gender: true,
+                owingFees: true,
+                feesAccessGranted: true,
+                studentBillItems: {
+                    where: {
+                        classBillId: {
+                            in: billIds
+                        }
+                    },
+                    include: {
+                        billItem: {
+                            include: {
+                                category: {
+                                    select: { name: true }
+                                }
+                            }
+                        }
+                    },
+                    orderBy: {
+                        createdAt: 'asc'
+                    }
+                }
+            },
+            orderBy: [
+                { firstName: 'asc' },
+                { lastName: 'asc' }
+            ]
+        });
+
+        // Build each class report.
+        const classes = bills.map((bill) => {
+
+            const classItems = bill.items.map(mapClassBillItem);
+            const classTotal = sumAmounts(classItems);
+
+            // Get students belonging to this class.
+            // Students without personal items are also included.
+            const classStudents = students
+                .filter((student) => student.classId === bill.classId)
+                .map((student) => {
+
+                    const personalRows = student.studentBillItems.filter(
+                        (row) => row.classBillId === bill.id
+                    );
+
+                    const personalItems = personalRows.map(mapStudentBillItem);
+
+                    const personalTotal = sumAmounts(personalItems);
+
+                    const studentClassTotal = classTotal;
+
+                    return {
+                        id: student.id,
+
+                        firstName: student.firstName,
+                        lastName: student.lastName,
+
+                        fullName:
+                            `${student.firstName || ''} ${student.lastName || ''}`
+                                .trim(),
+
+                        admissionNumber: student.admissionNumber,
+                        gender: student.gender,
+
+                        owingFees: student.owingFees,
+                        feesAccessGranted: student.feesAccessGranted,
+
+                        // Shared items assigned to the entire class.
+                        classItems,
+
+                        // Additional items assigned to this student only.
+                        personalItems,
+
+                        classTotal: studentClassTotal,
+                        personalTotal,
+
+                        grandTotal: studentClassTotal + personalTotal
+                    };
+                });
+
+            const totalPersonalFees = classStudents.reduce(
+                (total, student) => total + student.personalTotal,
+                0
+            );
+
+            const studentGrandTotal = classStudents.reduce(
+                (total, student) => total + student.grandTotal,
+                0
+            );
+
+            return {
+                classBillId: bill.id,
+
+                classId: bill.classId,
+                class: bill.class,
+
+                schoolName: bill.schoolName || currentSchoolName,
+
+                sessionId: bill.sessionId,
+                sessionName: bill.sessionName || session.name,
+
+                termId: bill.termId,
+                termName: bill.termName || term.name,
+
+                classItems,
+                itemCount: classItems.length,
+
+                // Total of the shared class items.
+                classTotal,
+
+                students: classStudents,
+                studentCount: classStudents.length,
+
+                personalItemCount: classStudents.reduce(
+                    (total, student) =>
+                        total + student.personalItems.length,
+                    0
+                ),
+
+                personalTotal: totalPersonalFees,
+
+                // This represents the total amount across all students.
+                // Shared class fees are counted once per student.
+                grandTotal: studentGrandTotal,
+
+                // The amount of shared class items, counted once.
+                sharedClassBillTotal: classTotal,
+
+                createdAt: bill.createdAt
+            };
+        });
+
+        // Calculate report-level totals.
+        const studentCount = classes.reduce(
+            (total, item) => total + item.studentCount,
+            0
+        );
+
+        const allClassFees = classes.reduce(
+            (total, item) => total + item.grandTotal - item.personalTotal,
+            0
+        );
+
+        const allPersonalFees = classes.reduce(
+            (total, item) => total + item.personalTotal,
+            0
+        );
+
+        const grandTotal = allClassFees + allPersonalFees;
+
+        const classItemCount = classes.reduce(
+            (total, item) => total + item.itemCount,
+            0
+        );
+
+        const personalItemCount = classes.reduce(
+            (total, item) => total + item.personalItemCount,
+            0
+        );
+
+        const data = {
+            schoolName:
+                (bills[0] && bills[0].schoolName) || currentSchoolName,
+
+            session: {
+                id: session.id,
+                name: session.name
+            },
+
+            term: {
+                id: term.id,
+                name: term.name
+            },
+
+            generatedAt: new Date(),
+
+            reportType: classId ? 'single-class' : 'all-classes',
+
+            totals: {
+                classCount: classes.length,
+                studentCount,
+                classItemCount,
+                personalItemCount,
+
+                // Shared class charges multiplied by the number
+                // of students in each class.
+                allClassFees,
+
+                allPersonalFees,
+
+                grandTotal
+            },
+
+            classes
+        };
+
+        return res.json({
+            success: true,
+            message: 'Class bills report loaded successfully',
+            data
+        });
+
+    } catch (error) {
+        return fail(res, error, 'Failed to generate class bills report');
+    }
+});
+
+// ------------------------------------------------------------
 // SUMMARY  (per class totals for a session/term)
+// EXISTING SUMMARY ROUTE RETAINED
 // ------------------------------------------------------------
 
 router.get('/summary', async (req, res) => {
