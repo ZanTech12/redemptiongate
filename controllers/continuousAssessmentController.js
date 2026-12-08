@@ -302,20 +302,27 @@ exports.getTeacherCAEligible = async (req, res) => {
     }
 };
 
+
 // ============================================
 // GET - TEACHER CA ENTRY PROGRESS
 //
 // Shows:
 // - Total assigned class-subject combinations
-// - Subjects started
-// - Subjects completed
+// - Subjects with at least one saved CA record
+// - Completed subjects
+// - Subjects in progress
 // - Subjects not started
 // - Students entered per subject
 // - Students remaining per subject
 // - Overall completion percentage
 //
+// IMPORTANT:
 // Draft, submitted and approved CA records count
 // as entered records.
+//
+// Even a saved zero-score CA record counts as
+// entered. Submission eligibility is handled
+// separately by submitForApproval.
 // ============================================
 
 exports.getTeacherCAProgress = async (req, res) => {
@@ -336,6 +343,10 @@ exports.getTeacherCAProgress = async (req, res) => {
                 message: 'Invalid teacher ID.'
             });
         }
+
+        // ------------------------------------
+        // 1. VALIDATE TERM AND SESSION
+        // ------------------------------------
 
         const requestedTermId = req.query.termId
             ? Number(req.query.termId)
@@ -358,7 +369,7 @@ exports.getTeacherCAProgress = async (req, res) => {
         }
 
         // ------------------------------------
-        // 1. GET TERM
+        // 2. GET ACTIVE TERM
         // ------------------------------------
 
         let term = requestedTermId
@@ -396,7 +407,7 @@ exports.getTeacherCAProgress = async (req, res) => {
         }
 
         // ------------------------------------
-        // 2. GET SESSION
+        // 3. GET SESSION
         // ------------------------------------
 
         let session = requestedSessionId
@@ -437,7 +448,7 @@ exports.getTeacherCAProgress = async (req, res) => {
         }
 
         // ------------------------------------
-        // 3. GET TEACHER ASSIGNMENTS
+        // 4. GET TEACHER ASSIGNMENTS
         // ------------------------------------
 
         const assignments = await prisma.teacherAssignment.findMany({
@@ -453,37 +464,8 @@ exports.getTeacherCAProgress = async (req, res) => {
             }
         });
 
-        if (assignments.length === 0) {
-            return res.json({
-                success: true,
-                message: 'No class-subject assignments found.',
-                data: {
-                    termInfo: {
-                        id: term.id,
-                        name: term.name,
-                        status: term.status
-                    },
-                    sessionInfo: {
-                        id: session.id,
-                        name: session.name
-                    },
-                    summary: {
-                        assignedSubjects: 0,
-                        subjectsStarted: 0,
-                        subjectsCompleted: 0,
-                        subjectsNotStarted: 0,
-                        totalStudents: 0,
-                        studentsEntered: 0,
-                        studentsRemaining: 0,
-                        overallPercentage: 0
-                    },
-                    classes: []
-                }
-            });
-        }
-
         // ------------------------------------
-        // 4. REMOVE DUPLICATE ASSIGNMENTS
+        // 5. REMOVE DUPLICATE ASSIGNMENTS
         // ------------------------------------
 
         const assignmentMap = new Map();
@@ -504,6 +486,58 @@ exports.getTeacherCAProgress = async (req, res) => {
             assignmentMap.values()
         );
 
+        // ------------------------------------
+        // 6. HANDLE NO ASSIGNMENTS
+        // ------------------------------------
+
+        if (uniqueAssignments.length === 0) {
+            const emptySummary = {
+                assignedSubjects: 0,
+                totalAssignedSubjects: 0,
+
+                enteredSubjects: 0,
+                subjectsStarted: 0,
+
+                completedSubjects: 0,
+                subjectsCompleted: 0,
+
+                inProgressSubjects: 0,
+
+                notStartedSubjects: 0,
+                subjectsNotStarted: 0,
+
+                totalStudents: 0,
+                studentsEntered: 0,
+                studentsRemaining: 0,
+
+                overallPercentage: 0,
+                progressPercentage: 0
+            };
+
+            return res.json({
+                success: true,
+                message: 'No class-subject assignments found.',
+
+                data: {
+                    termInfo: {
+                        id: term.id,
+                        name: term.name,
+                        status: term.status
+                    },
+
+                    sessionInfo: {
+                        id: session.id,
+                        name: session.name
+                    },
+
+                    overall: emptySummary,
+                    summary: emptySummary,
+
+                    classes: []
+                }
+            });
+        }
+
         const classIds = [
             ...new Set(uniqueAssignments.map(a => a.classId))
         ];
@@ -513,7 +547,7 @@ exports.getTeacherCAProgress = async (req, res) => {
         ];
 
         // ------------------------------------
-        // 5. GET CLASSES AND SUBJECTS
+        // 7. GET CLASSES AND SUBJECTS
         // ------------------------------------
 
         const [classes, subjects] = await Promise.all([
@@ -541,7 +575,7 @@ exports.getTeacherCAProgress = async (req, res) => {
         );
 
         // ------------------------------------
-        // 6. GET ACTIVE STUDENTS
+        // 8. GET STUDENTS IN ASSIGNED CLASSES
         // ------------------------------------
 
         const students = await prisma.student.findMany({
@@ -567,7 +601,15 @@ exports.getTeacherCAProgress = async (req, res) => {
         });
 
         // ------------------------------------
-        // 7. GET EXISTING CA RECORDS
+        // 9. GET SAVED CA RECORDS
+        //
+        // Do not filter by status.
+        //
+        // Draft, submitted and approved records
+        // all count as saved CA entries.
+        //
+        // A saved record with zero scores also
+        // counts as entered.
         // ------------------------------------
 
         const existingCA = await prisma.continuousAssessment.findMany({
@@ -589,7 +631,7 @@ exports.getTeacherCAProgress = async (req, res) => {
         });
 
         // ------------------------------------
-        // 8. GROUP CA RECORDS
+        // 10. GROUP SAVED CA RECORDS
         // ------------------------------------
 
         const caProgressMap = new Map();
@@ -605,15 +647,16 @@ exports.getTeacherCAProgress = async (req, res) => {
         });
 
         // ------------------------------------
-        // 9. BUILD PROGRESS
+        // 11. BUILD PROGRESS COUNTS
         // ------------------------------------
 
         const progressByClass = new Map();
 
         let assignedSubjects = 0;
-        let subjectsStarted = 0;
-        let subjectsCompleted = 0;
-        let subjectsNotStarted = 0;
+        let enteredSubjects = 0;
+        let completedSubjects = 0;
+        let inProgressSubjects = 0;
+        let notStartedSubjects = 0;
 
         let totalStudents = 0;
         let studentsEntered = 0;
@@ -623,7 +666,9 @@ exports.getTeacherCAProgress = async (req, res) => {
             const classData = classMap.get(assignment.classId);
             const subjectData = subjectMap.get(assignment.subjectId);
 
-            if (!classData || !subjectData) return;
+            if (!classData || !subjectData) {
+                return;
+            }
 
             const key = `${assignment.classId}_${assignment.subjectId}`;
 
@@ -635,10 +680,12 @@ exports.getTeacherCAProgress = async (req, res) => {
 
             const classTotalStudents = classStudentIds.length;
 
-            // Count only students currently enrolled in this class.
-            const enteredStudents = classStudentIds.filter(
+            // Count only currently enrolled students.
+            const enteredStudentIds = classStudentIds.filter(
                 studentId => enteredStudentSet.has(studentId)
-            ).length;
+            );
+
+            const enteredStudents = enteredStudentIds.length;
 
             const remainingStudents = Math.max(
                 classTotalStudents - enteredStudents,
@@ -650,6 +697,10 @@ exports.getTeacherCAProgress = async (req, res) => {
                     (enteredStudents / classTotalStudents) * 100
                 )
                 : 0;
+
+            // --------------------------------
+            // DETERMINE SUBJECT STATUS
+            // --------------------------------
 
             let status = 'not_started';
 
@@ -664,21 +715,31 @@ exports.getTeacherCAProgress = async (req, res) => {
                 status = 'completed';
             }
 
+            // --------------------------------
+            // UPDATE SUMMARY COUNTS
+            // --------------------------------
+
             assignedSubjects++;
 
             if (enteredStudents > 0) {
-                subjectsStarted++;
-            } else {
-                subjectsNotStarted++;
+                enteredSubjects++;
             }
 
             if (status === 'completed') {
-                subjectsCompleted++;
+                completedSubjects++;
+            } else if (status === 'in_progress') {
+                inProgressSubjects++;
+            } else {
+                notStartedSubjects++;
             }
 
             totalStudents += classTotalStudents;
             studentsEntered += enteredStudents;
             studentsRemaining += remainingStudents;
+
+            // --------------------------------
+            // SUBJECT PROGRESS DETAILS
+            // --------------------------------
 
             const subjectProgress = {
                 assignmentId: assignment.assignmentId,
@@ -717,7 +778,7 @@ exports.getTeacherCAProgress = async (req, res) => {
         });
 
         // ------------------------------------
-        // 10. SUMMARY
+        // 12. CALCULATE OVERALL PERCENTAGE
         // ------------------------------------
 
         const overallPercentage = totalStudents > 0
@@ -725,6 +786,40 @@ exports.getTeacherCAProgress = async (req, res) => {
                 (studentsEntered / totalStudents) * 100
             )
             : 0;
+
+        // ------------------------------------
+        // 13. SUMMARY
+        //
+        // Return both the original field names
+        // and the frontend-compatible names.
+        // ------------------------------------
+
+        const summary = {
+            assignedSubjects,
+            totalAssignedSubjects: assignedSubjects,
+
+            enteredSubjects,
+            subjectsStarted: enteredSubjects,
+
+            completedSubjects,
+            subjectsCompleted: completedSubjects,
+
+            inProgressSubjects,
+
+            notStartedSubjects,
+            subjectsNotStarted: notStartedSubjects,
+
+            totalStudents,
+            studentsEntered,
+            studentsRemaining,
+
+            overallPercentage,
+            progressPercentage: overallPercentage
+        };
+
+        // ------------------------------------
+        // 14. RETURN RESPONSE
+        // ------------------------------------
 
         return res.json({
             success: true,
@@ -742,25 +837,25 @@ exports.getTeacherCAProgress = async (req, res) => {
                     name: session.name
                 },
 
-                summary: {
-                    assignedSubjects,
-                    subjectsStarted,
-                    subjectsCompleted,
-                    subjectsNotStarted,
-
-                    totalStudents,
-                    studentsEntered,
-                    studentsRemaining,
-
-                    overallPercentage
-                },
+                // Both structures are supplied to
+                // support existing frontend readers.
+                overall: summary,
+                summary,
 
                 classes: Array.from(progressByClass.values())
             }
         });
 
     } catch (error) {
-        console.error('[TEACHER CA PROGRESS] Error:', error);
+        console.error('[TEACHER CA PROGRESS] Error:', {
+            message: error.message,
+            code: error.code,
+            stack: error.stack,
+            teacherId: req.user?.id,
+            adminId: req.user?.adminId,
+            termId: req.query?.termId,
+            sessionId: req.query?.sessionId
+        });
 
         return res.status(500).json({
             success: false,
@@ -769,6 +864,7 @@ exports.getTeacherCAProgress = async (req, res) => {
         });
     }
 };
+
 
 // ============================================
 // GET - STUDENTS IN A CLASS FOR CA UPLOAD
