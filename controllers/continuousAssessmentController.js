@@ -165,7 +165,7 @@ exports.getCAs = async (req, res) => {
             })
         ]);
 
-        const mapById = (arr) =>
+        const mapById = arr =>
             new Map(arr.map(item => [item.id, item]));
 
         const studentMap = mapById(students);
@@ -252,13 +252,8 @@ exports.getTeacherCAEligible = async (req, res) => {
             })
         ]);
 
-        const classMap = new Map(
-            classes.map(c => [c.id, c])
-        );
-
-        const subjectMap = new Map(
-            subjects.map(s => [s.id, s])
-        );
+        const classMap = new Map(classes.map(c => [c.id, c]));
+        const subjectMap = new Map(subjects.map(s => [s.id, s]));
 
         const groupedByClass = {};
 
@@ -308,6 +303,474 @@ exports.getTeacherCAEligible = async (req, res) => {
 };
 
 // ============================================
+// GET - TEACHER CA ENTRY PROGRESS
+//
+// Shows:
+// - Total assigned class-subject combinations
+// - Subjects started
+// - Subjects completed
+// - Subjects not started
+// - Students entered per subject
+// - Students remaining per subject
+// - Overall completion percentage
+//
+// Draft, submitted and approved CA records count
+// as entered records.
+// ============================================
+
+exports.getTeacherCAProgress = async (req, res) => {
+    try {
+        if (req.user.role !== 'teacher') {
+            return res.status(403).json({
+                success: false,
+                message: 'Access denied. Teacher role required.'
+            });
+        }
+
+        const teacherId = Number(req.user.id);
+        const tenantFilter = getTenantFilter(req);
+
+        if (!Number.isInteger(teacherId) || teacherId <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid teacher ID.'
+            });
+        }
+
+        const requestedTermId = req.query.termId
+            ? Number(req.query.termId)
+            : null;
+
+        const requestedSessionId = req.query.sessionId
+            ? Number(req.query.sessionId)
+            : null;
+
+        if (
+            (req.query.termId &&
+                (!Number.isInteger(requestedTermId) || requestedTermId <= 0)) ||
+            (req.query.sessionId &&
+                (!Number.isInteger(requestedSessionId) || requestedSessionId <= 0))
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid term or session ID.'
+            });
+        }
+
+        // ------------------------------------
+        // 1. GET TERM
+        // ------------------------------------
+
+        let term = requestedTermId
+            ? await prisma.term.findFirst({
+                where: {
+                    ...tenantFilter,
+                    id: requestedTermId
+                }
+            })
+            : await prisma.term.findFirst({
+                where: {
+                    ...tenantFilter,
+                    status: 'active',
+                    isActive: true
+                }
+            });
+
+        if (!term && !requestedTermId) {
+            term = await prisma.term.findFirst({
+                where: {
+                    ...tenantFilter,
+                    isActive: true
+                },
+                orderBy: {
+                    startDate: 'desc'
+                }
+            });
+        }
+
+        if (!term) {
+            return res.status(404).json({
+                success: false,
+                message: 'No active term found. Please select a valid term.'
+            });
+        }
+
+        // ------------------------------------
+        // 2. GET SESSION
+        // ------------------------------------
+
+        let session = requestedSessionId
+            ? await prisma.session.findFirst({
+                where: {
+                    ...tenantFilter,
+                    id: requestedSessionId
+                }
+            })
+            : (
+                term.sessionId
+                    ? await prisma.session.findFirst({
+                        where: {
+                            ...tenantFilter,
+                            id: term.sessionId
+                        }
+                    })
+                    : null
+            );
+
+        if (!session && !requestedSessionId) {
+            session = await prisma.session.findFirst({
+                where: {
+                    ...tenantFilter,
+                    isActive: true
+                },
+                orderBy: {
+                    name: 'desc'
+                }
+            });
+        }
+
+        if (!session) {
+            return res.status(404).json({
+                success: false,
+                message: 'No active session found. Please select a valid session.'
+            });
+        }
+
+        // ------------------------------------
+        // 3. GET TEACHER ASSIGNMENTS
+        // ------------------------------------
+
+        const assignments = await prisma.teacherAssignment.findMany({
+            where: {
+                ...tenantFilter,
+                teacherId,
+                isActive: true
+            },
+            select: {
+                id: true,
+                classId: true,
+                subjectId: true
+            }
+        });
+
+        if (assignments.length === 0) {
+            return res.json({
+                success: true,
+                message: 'No class-subject assignments found.',
+                data: {
+                    termInfo: {
+                        id: term.id,
+                        name: term.name,
+                        status: term.status
+                    },
+                    sessionInfo: {
+                        id: session.id,
+                        name: session.name
+                    },
+                    summary: {
+                        assignedSubjects: 0,
+                        subjectsStarted: 0,
+                        subjectsCompleted: 0,
+                        subjectsNotStarted: 0,
+                        totalStudents: 0,
+                        studentsEntered: 0,
+                        studentsRemaining: 0,
+                        overallPercentage: 0
+                    },
+                    classes: []
+                }
+            });
+        }
+
+        // ------------------------------------
+        // 4. REMOVE DUPLICATE ASSIGNMENTS
+        // ------------------------------------
+
+        const assignmentMap = new Map();
+
+        assignments.forEach(assignment => {
+            const key = `${assignment.classId}_${assignment.subjectId}`;
+
+            if (!assignmentMap.has(key)) {
+                assignmentMap.set(key, {
+                    assignmentId: assignment.id,
+                    classId: assignment.classId,
+                    subjectId: assignment.subjectId
+                });
+            }
+        });
+
+        const uniqueAssignments = Array.from(
+            assignmentMap.values()
+        );
+
+        const classIds = [
+            ...new Set(uniqueAssignments.map(a => a.classId))
+        ];
+
+        const subjectIds = [
+            ...new Set(uniqueAssignments.map(a => a.subjectId))
+        ];
+
+        // ------------------------------------
+        // 5. GET CLASSES AND SUBJECTS
+        // ------------------------------------
+
+        const [classes, subjects] = await Promise.all([
+            prisma.class.findMany({
+                where: {
+                    ...tenantFilter,
+                    id: { in: classIds }
+                }
+            }),
+
+            prisma.subject.findMany({
+                where: {
+                    ...tenantFilter,
+                    id: { in: subjectIds }
+                }
+            })
+        ]);
+
+        const classMap = new Map(
+            classes.map(item => [item.id, item])
+        );
+
+        const subjectMap = new Map(
+            subjects.map(item => [item.id, item])
+        );
+
+        // ------------------------------------
+        // 6. GET ACTIVE STUDENTS
+        // ------------------------------------
+
+        const students = await prisma.student.findMany({
+            where: {
+                ...tenantFilter,
+                classId: { in: classIds },
+                isDeleted: { not: true }
+            },
+            select: {
+                id: true,
+                classId: true
+            }
+        });
+
+        const studentsByClass = new Map();
+
+        students.forEach(student => {
+            if (!studentsByClass.has(student.classId)) {
+                studentsByClass.set(student.classId, []);
+            }
+
+            studentsByClass.get(student.classId).push(student.id);
+        });
+
+        // ------------------------------------
+        // 7. GET EXISTING CA RECORDS
+        // ------------------------------------
+
+        const existingCA = await prisma.continuousAssessment.findMany({
+            where: {
+                ...tenantFilter,
+                teacherId,
+                classId: { in: classIds },
+                subjectId: { in: subjectIds },
+                termId: term.id,
+                sessionId: session.id,
+                isActive: true
+            },
+            select: {
+                studentId: true,
+                classId: true,
+                subjectId: true,
+                status: true
+            }
+        });
+
+        // ------------------------------------
+        // 8. GROUP CA RECORDS
+        // ------------------------------------
+
+        const caProgressMap = new Map();
+
+        existingCA.forEach(ca => {
+            const key = `${ca.classId}_${ca.subjectId}`;
+
+            if (!caProgressMap.has(key)) {
+                caProgressMap.set(key, new Set());
+            }
+
+            caProgressMap.get(key).add(ca.studentId);
+        });
+
+        // ------------------------------------
+        // 9. BUILD PROGRESS
+        // ------------------------------------
+
+        const progressByClass = new Map();
+
+        let assignedSubjects = 0;
+        let subjectsStarted = 0;
+        let subjectsCompleted = 0;
+        let subjectsNotStarted = 0;
+
+        let totalStudents = 0;
+        let studentsEntered = 0;
+        let studentsRemaining = 0;
+
+        uniqueAssignments.forEach(assignment => {
+            const classData = classMap.get(assignment.classId);
+            const subjectData = subjectMap.get(assignment.subjectId);
+
+            if (!classData || !subjectData) return;
+
+            const key = `${assignment.classId}_${assignment.subjectId}`;
+
+            const classStudentIds =
+                studentsByClass.get(assignment.classId) || [];
+
+            const enteredStudentSet =
+                caProgressMap.get(key) || new Set();
+
+            const classTotalStudents = classStudentIds.length;
+
+            // Count only students currently enrolled in this class.
+            const enteredStudents = classStudentIds.filter(
+                studentId => enteredStudentSet.has(studentId)
+            ).length;
+
+            const remainingStudents = Math.max(
+                classTotalStudents - enteredStudents,
+                0
+            );
+
+            const percentage = classTotalStudents > 0
+                ? Math.round(
+                    (enteredStudents / classTotalStudents) * 100
+                )
+                : 0;
+
+            let status = 'not_started';
+
+            if (enteredStudents > 0 && remainingStudents > 0) {
+                status = 'in_progress';
+            }
+
+            if (
+                classTotalStudents > 0 &&
+                enteredStudents === classTotalStudents
+            ) {
+                status = 'completed';
+            }
+
+            assignedSubjects++;
+
+            if (enteredStudents > 0) {
+                subjectsStarted++;
+            } else {
+                subjectsNotStarted++;
+            }
+
+            if (status === 'completed') {
+                subjectsCompleted++;
+            }
+
+            totalStudents += classTotalStudents;
+            studentsEntered += enteredStudents;
+            studentsRemaining += remainingStudents;
+
+            const subjectProgress = {
+                assignmentId: assignment.assignmentId,
+
+                classId: assignment.classId,
+                className: classData.name,
+                classLevel: classData.level,
+                classSection: classData.section,
+
+                subjectId: assignment.subjectId,
+                subjectName: subjectData.name,
+                subjectCode: subjectData.code || 'N/A',
+
+                totalStudents: classTotalStudents,
+                enteredStudents,
+                remainingStudents,
+
+                percentage,
+                status
+            };
+
+            if (!progressByClass.has(assignment.classId)) {
+                progressByClass.set(assignment.classId, {
+                    classId: assignment.classId,
+                    className: classData.name,
+                    classLevel: classData.level,
+                    classSection: classData.section,
+                    totalStudents: classTotalStudents,
+                    subjects: []
+                });
+            }
+
+            progressByClass.get(assignment.classId).subjects.push(
+                subjectProgress
+            );
+        });
+
+        // ------------------------------------
+        // 10. SUMMARY
+        // ------------------------------------
+
+        const overallPercentage = totalStudents > 0
+            ? Math.round(
+                (studentsEntered / totalStudents) * 100
+            )
+            : 0;
+
+        return res.json({
+            success: true,
+            message: 'Teacher CA entry progress retrieved successfully.',
+
+            data: {
+                termInfo: {
+                    id: term.id,
+                    name: term.name,
+                    status: term.status
+                },
+
+                sessionInfo: {
+                    id: session.id,
+                    name: session.name
+                },
+
+                summary: {
+                    assignedSubjects,
+                    subjectsStarted,
+                    subjectsCompleted,
+                    subjectsNotStarted,
+
+                    totalStudents,
+                    studentsEntered,
+                    studentsRemaining,
+
+                    overallPercentage
+                },
+
+                classes: Array.from(progressByClass.values())
+            }
+        });
+
+    } catch (error) {
+        console.error('[TEACHER CA PROGRESS] Error:', error);
+
+        return res.status(500).json({
+            success: false,
+            message: 'Internal server error while retrieving CA progress.',
+            error: error.message
+        });
+    }
+};
+
+// ============================================
 // GET - STUDENTS IN A CLASS FOR CA UPLOAD
 // ============================================
 
@@ -324,7 +787,6 @@ exports.getTeacherCAStudents = async (req, res) => {
         const subjectId = parseInt(req.params.subjectId);
 
         const { termId, sessionId } = req.query;
-
         const tenantFilter = getTenantFilter(req);
 
         const assignment = await prisma.teacherAssignment.findFirst({
@@ -800,7 +1262,6 @@ exports.bulkUploadCA = async (req, res) => {
             assessmentsCount: assessments.length
         });
 
-        // Verify teacher assignment
         const assignment = await prisma.teacherAssignment.findFirst({
             where: {
                 ...tenantFilter,
@@ -1013,9 +1474,10 @@ exports.bulkUploadCA = async (req, res) => {
     }
 };
 
-
 // ============================================
 // PUT - SUBMIT CA FOR APPROVAL
+//
+// Zero total-score assessments are skipped.
 // ============================================
 
 exports.submitForApproval = async (req, res) => {
@@ -1031,10 +1493,8 @@ exports.submitForApproval = async (req, res) => {
         const subjectId = parseInt(req.params.subjectId);
 
         const { termId, sessionId } = req.body;
-
         const tenantFilter = getTenantFilter(req);
 
-        // Verify teacher assignment
         const assignment = await prisma.teacherAssignment.findFirst({
             where: {
                 ...tenantFilter,
@@ -1052,7 +1512,6 @@ exports.submitForApproval = async (req, res) => {
             });
         }
 
-        // Find all eligible draft assessments
         const draftAssessments = await prisma.continuousAssessment.findMany({
             where: {
                 ...tenantFilter,
@@ -1070,7 +1529,6 @@ exports.submitForApproval = async (req, res) => {
             }
         });
 
-        // Separate valid assessments from zero-score assessments
         const eligibleIds = draftAssessments
             .filter(ca => Number(ca.totalScore) > 0)
             .map(ca => ca.id);
@@ -1081,14 +1539,11 @@ exports.submitForApproval = async (req, res) => {
 
         let submitted = 0;
 
-        // Submit only assessments with totalScore greater than zero
         if (eligibleIds.length > 0) {
             const result = await prisma.continuousAssessment.updateMany({
                 where: {
                     ...tenantFilter,
-                    id: {
-                        in: eligibleIds
-                    },
+                    id: { in: eligibleIds },
                     teacherId: parseInt(req.user.id),
                     status: 'draft',
                     isActive: true
@@ -1121,7 +1576,6 @@ exports.submitForApproval = async (req, res) => {
         });
     }
 };
-
 
 // ============================================
 // DELETE - DELETE DRAFT/SUBMITTED CA ENTRY
