@@ -1013,6 +1013,7 @@ exports.bulkUploadCA = async (req, res) => {
     }
 };
 
+
 // ============================================
 // PUT - SUBMIT CA FOR APPROVAL
 // ============================================
@@ -1033,6 +1034,7 @@ exports.submitForApproval = async (req, res) => {
 
         const tenantFilter = getTenantFilter(req);
 
+        // Verify teacher assignment
         const assignment = await prisma.teacherAssignment.findFirst({
             where: {
                 ...tenantFilter,
@@ -1050,9 +1052,11 @@ exports.submitForApproval = async (req, res) => {
             });
         }
 
-        const result = await prisma.continuousAssessment.updateMany({
+        // Find all eligible draft assessments
+        const draftAssessments = await prisma.continuousAssessment.findMany({
             where: {
                 ...tenantFilter,
+                teacherId: parseInt(req.user.id),
                 classId,
                 subjectId,
                 termId: parseInt(termId),
@@ -1060,29 +1064,64 @@ exports.submitForApproval = async (req, res) => {
                 status: 'draft',
                 isActive: true
             },
-            data: {
-                status: 'submitted'
+            select: {
+                id: true,
+                totalScore: true
             }
         });
 
-        res.json({
+        // Separate valid assessments from zero-score assessments
+        const eligibleIds = draftAssessments
+            .filter(ca => Number(ca.totalScore) > 0)
+            .map(ca => ca.id);
+
+        const skippedZeroScore = draftAssessments.filter(
+            ca => Number(ca.totalScore) === 0
+        ).length;
+
+        let submitted = 0;
+
+        // Submit only assessments with totalScore greater than zero
+        if (eligibleIds.length > 0) {
+            const result = await prisma.continuousAssessment.updateMany({
+                where: {
+                    ...tenantFilter,
+                    id: {
+                        in: eligibleIds
+                    },
+                    teacherId: parseInt(req.user.id),
+                    status: 'draft',
+                    isActive: true
+                },
+                data: {
+                    status: 'submitted'
+                }
+            });
+
+            submitted = result.count;
+        }
+
+        return res.json({
             success: true,
-            message: `${result.count} draft assessment(s) submitted for approval`,
+            message: `${submitted} assessment(s) submitted for approval. ${skippedZeroScore} zero-score assessment(s) skipped.`,
             data: {
-                submitted: result.count
+                submitted,
+                skippedZeroScore,
+                totalDrafts: draftAssessments.length
             }
         });
 
     } catch (error) {
         console.error('[TEACHER CA SUBMIT] Error:', error);
 
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: 'Internal server error',
             error: error.message
         });
     }
 };
+
 
 // ============================================
 // DELETE - DELETE DRAFT/SUBMITTED CA ENTRY
