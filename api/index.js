@@ -14,6 +14,7 @@
 // - Secure authenticated uploads
 // - Result PIN Management
 // - School Bills Management
+// - Admin Bills Page Password Protection
 // - Teacher CA Push Test Results
 // ============================================================
 
@@ -33,6 +34,13 @@ const { authenticateToken } = require('../middlewares/authMiddleware');
 // ============================================================
 
 const app = express();
+
+// Vercel serverless detection.
+// Declare this before registering middleware.
+const isServerless = !!process.env.VERCEL;
+
+// Cache database initialization within each warm serverless instance.
+let databaseInitializationPromise = null;
 
 // ============================================================
 // 2. PATH RESOLUTION
@@ -145,7 +153,8 @@ const corsOptions = {
     allowedHeaders: [
         'Content-Type',
         'Authorization',
-        'x-auth-token'
+        'x-auth-token',
+        'X-Bills-Access'
     ],
 
     credentials: true,
@@ -257,7 +266,188 @@ app.get('/api/health', (req, res) => {
 });
 
 // ============================================================
-// 9. SECURE STATIC FILE SERVING FOR UPLOADS
+// 9. DATABASE CONNECTION
+// Local / Desktop / Vercel
+// ============================================================
+
+async function connectDB() {
+
+    try {
+
+        await prisma.$connect();
+
+        console.log(
+            '✅ PostgreSQL Database connected successfully!'
+        );
+
+    } catch (err) {
+
+        console.error(
+            '❌ PostgreSQL Connection Error:',
+            err
+        );
+
+        throw err;
+    }
+}
+
+// ============================================================
+// 10. AUTOMATIC SUPERADMIN INITIALIZATION
+// Local / Desktop / Vercel
+// ============================================================
+
+const initializeSuperAdmin = async () => {
+
+    try {
+
+        const username =
+            process.env.SUPERADMIN_USERNAME || 'superadmin';
+
+        const email =
+            process.env.SUPERADMIN_EMAIL ||
+            'superadmin@yourschool.com';
+
+        const password =
+            process.env.SUPERADMIN_PASSWORD ||
+            'SuperSecretPassword123';
+
+        const superAdminExists =
+            await prisma.superAdmin.findUnique({
+
+                where: { username }
+
+            });
+
+        if (!superAdminExists) {
+
+            const salt = await bcrypt.genSalt(10);
+
+            const hashedPassword =
+                await bcrypt.hash(password, salt);
+
+            await prisma.superAdmin.create({
+
+                data: {
+
+                    username,
+
+                    email,
+
+                    password: hashedPassword
+
+                }
+
+            });
+
+            console.log(
+                '✅ Default SuperAdmin created successfully!'
+            );
+
+        } else {
+
+            console.log(
+                '✅ SuperAdmin already exists.'
+            );
+
+        }
+
+    } catch (error) {
+
+        console.error(
+            '❌ Error initializing SuperAdmin:',
+            error.message
+        );
+
+        throw error;
+    }
+
+};
+
+// ============================================================
+// 11. VERCEL DATABASE INITIALIZATION
+// ============================================================
+
+// This function is cached within each warm Vercel instance.
+// Different Vercel instances have independent initialization caches.
+
+async function ensureDatabaseInitialized() {
+
+    if (!databaseInitializationPromise) {
+
+        databaseInitializationPromise = (async () => {
+
+            try {
+
+                await connectDB();
+
+                await initializeSuperAdmin();
+
+                console.log(
+                    '☁️ Vercel database initialization completed.'
+                );
+
+            } catch (error) {
+
+                databaseInitializationPromise = null;
+
+                throw error;
+            }
+
+        })();
+    }
+
+    return databaseInitializationPromise;
+}
+
+// ============================================================
+// 12. VERCEL DATABASE INITIALIZATION MIDDLEWARE
+// ============================================================
+
+// IMPORTANT:
+// This middleware MUST be registered before database-dependent
+// routes and before the global 404 handler.
+//
+// The health endpoint above remains public.
+
+if (isServerless) {
+
+    app.use(async (req, res, next) => {
+
+        try {
+
+            await ensureDatabaseInitialized();
+
+            next();
+
+        } catch (error) {
+
+            console.error(
+                '❌ Vercel database initialization error:',
+                error
+            );
+
+            if (!res.headersSent) {
+
+                res.status(503).json({
+
+                    success: false,
+
+                    message: 'Database connection or initialization failed.',
+
+                    error: process.env.NODE_ENV === 'production'
+                        ? 'Service temporarily unavailable'
+                        : error.message
+
+                });
+            }
+        }
+
+    });
+
+}
+
+// ============================================================
+// 13. SECURE STATIC FILE SERVING FOR UPLOADS
 // Authenticated + path-traversal protection
 // ============================================================
 
@@ -317,33 +507,7 @@ app.use('/uploads', authenticateToken, (req, res) => {
 });
 
 // ============================================================
-// 10. DATABASE CONNECTION
-// Local / Desktop / Vercel
-// ============================================================
-
-async function connectDB() {
-
-    try {
-
-        await prisma.$connect();
-
-        console.log(
-            '✅ PostgreSQL Database connected successfully!'
-        );
-
-    } catch (err) {
-
-        console.error(
-            '❌ PostgreSQL Connection Error:',
-            err
-        );
-
-        throw err;
-    }
-}
-
-// ============================================================
-// 11. IMPORT ROUTES
+// 14. IMPORT ROUTES
 // ============================================================
 
 const authRoutes = require('../routes/authRoutes');
@@ -430,34 +594,36 @@ const resultPinRoutes = require('../routes/resultPinRoutes');
 
 // ============================================================
 // SCHOOL BILLS MANAGEMENT ROUTES
-// Categories, bill items library, class bills
-// (session + term) and student bill items
 // ============================================================
 
 const billRoutes = require('../routes/bills');
 
 // ============================================================
-// TEACHER CA PUSH ROUTES
+// ADMIN BILLS PAGE PASSWORD ACCESS ROUTES
 // ============================================================
 
-// POST /api/teacher-ca/push-test-results
+const billsAccessRoutes = require('../routes/billsAccess.routes');
+
+// ============================================================
+// TEACHER CA PUSH ROUTES
+// ============================================================
 
 const teacherCaPushRoutes = require('../routes/teacherCaPushRoutes');
 
 // ============================================================
-// 12. AI LESSON NOTE ROUTES - GROQ
+// 15. AI LESSON NOTE ROUTES - GROQ
 // ============================================================
 
 const aiLessonNoteRoutes = require('../routes/aiLessonNoteRoutes');
 
 // ============================================================
-// 13. SYNCHRONIZATION ROUTES
+// 16. SYNCHRONIZATION ROUTES
 // ============================================================
 
 const syncRoutes = require('../routes/syncRoutes');
 
 // ============================================================
-// 14. MOUNT ROUTES
+// 17. MOUNT ROUTES
 // ============================================================
 
 // Root API endpoint
@@ -529,7 +695,7 @@ app.use('/grading-systems', gradingSystemRoutes);
 app.use('/continuous-assessments', continuousAssessmentRoutes);
 
 // ============================================================
-// 15. SPECIFIC ADMIN ROUTES
+// 18. SPECIFIC ADMIN ROUTES
 // These must come before generic /admin routes
 // ============================================================
 
@@ -547,16 +713,47 @@ app.use('/admin/result-pins', resultPinRoutes);
 app.use('/api/teacher-ca', teacherCaPushRoutes);
 
 // ============================================================
+// ADMIN BILLS PAGE PASSWORD ACCESS
+// ============================================================
+
+// Public access endpoints for the Bills Page lock screen.
+//
+// GET  /api/bills-access/status
+// POST /api/bills-access/verify
+// GET  /api/bills-access/validate
+//
+// The password gate is separate from normal admin authentication.
+
+app.use('/api/bills-access', billsAccessRoutes);
+
+// ============================================================
 // SCHOOL BILLS MANAGEMENT
 // ============================================================
 
-// /bills/categories
-// /bills/items
-// /bills/class-bills
-// /bills/students/:id/bill
-// /bills/summary
+// IMPORTANT:
+// The frontend Bills API calls these routes:
+//
+// GET    /bills/categories
+// GET    /bills/items
+// GET    /bills/class-bills
+// GET    /bills/class-bills/:id
+// GET    /bills/class-bills/:id/students
+// GET    /bills/class-bill-items/:id
+// GET    /bills/students/:studentId/bill
+// GET    /bills/students/:studentId/bill-items
+// GET    /bills/student-bill-items/:id
+// GET    /bills/summary
+// GET    /bills/reports/class-bills
+//
+// The previous code imported billRoutes but did not mount it.
+// This registration fixes that missing route.
 
 app.use('/bills', billRoutes);
+
+// Bills Page password access alias.
+// Retained for the frontend using /bills-access.
+
+app.use('/bills-access', billsAccessRoutes);
 
 // Attendance
 app.use('/attendance', attendanceRoutes);
@@ -592,7 +789,7 @@ app.use('/sync', syncRoutes);
 app.use('/admin', adminUtilityRoutes);
 
 // ============================================================
-// 16. ROOT-MOUNTED ROUTES
+// 19. ROOT-MOUNTED ROUTES
 // Keep these LAST among specific routes
 // ============================================================
 
@@ -613,7 +810,7 @@ app.use('/', adminScoresRoutes);
 app.use('/', scoreManagementRoutes);
 
 // ============================================================
-// 17. SPA FALLBACK
+// 20. SPA FALLBACK
 // ============================================================
 
 if (frontendBuild) {
@@ -635,7 +832,7 @@ if (frontendBuild) {
 }
 
 // ============================================================
-// 18. GLOBAL 404 HANDLER
+// 21. GLOBAL 404 HANDLER
 // ============================================================
 
 app.use((req, res, next) => {
@@ -650,7 +847,7 @@ app.use((req, res, next) => {
 });
 
 // ============================================================
-// 19. GLOBAL ERROR HANDLER
+// 22. GLOBAL ERROR HANDLER
 // ============================================================
 
 app.use((err, req, res, next) => {
@@ -675,158 +872,7 @@ app.use((err, req, res, next) => {
 });
 
 // ============================================================
-// 20. AUTOMATIC SUPERADMIN INITIALIZATION
-// Local / Desktop / Vercel
-// ============================================================
-
-const initializeSuperAdmin = async () => {
-
-    try {
-
-        const username =
-            process.env.SUPERADMIN_USERNAME || 'superadmin';
-
-        const email =
-            process.env.SUPERADMIN_EMAIL ||
-            'superadmin@yourschool.com';
-
-        const password =
-            process.env.SUPERADMIN_PASSWORD ||
-            'SuperSecretPassword123';
-
-        const superAdminExists =
-            await prisma.superAdmin.findUnique({
-
-                where: { username }
-
-            });
-
-        if (!superAdminExists) {
-
-            const salt = await bcrypt.genSalt(10);
-
-            const hashedPassword =
-                await bcrypt.hash(password, salt);
-
-            await prisma.superAdmin.create({
-
-                data: {
-
-                    username,
-
-                    email,
-
-                    password: hashedPassword
-
-                }
-
-            });
-
-            console.log(
-                '✅ Default SuperAdmin created successfully!'
-            );
-
-        } else {
-
-            console.log(
-                '✅ SuperAdmin already exists.'
-            );
-
-        }
-
-    } catch (error) {
-
-        console.error(
-            '❌ Error initializing SuperAdmin:',
-            error.message
-        );
-
-        throw error;
-    }
-};
-
-// ============================================================
-// 21. VERCEL DATABASE INITIALIZATION
-// ============================================================
-
-// Cache initialization within each warm serverless instance.
-// Different Vercel instances have independent caches.
-
-let databaseInitializationPromise = null;
-
-async function ensureDatabaseInitialized() {
-
-    if (!databaseInitializationPromise) {
-
-        databaseInitializationPromise = (async () => {
-
-            try {
-
-                await connectDB();
-
-                await initializeSuperAdmin();
-
-                console.log(
-                    '☁️ Vercel database initialization completed.'
-                );
-
-            } catch (error) {
-
-                databaseInitializationPromise = null;
-
-                throw error;
-            }
-
-        })();
-    }
-
-    return databaseInitializationPromise;
-}
-
-// Health check above remains public and does not require
-// a database connection.
-
-const isServerless = !!process.env.VERCEL;
-
-if (isServerless) {
-
-    app.use(async (req, res, next) => {
-
-        try {
-
-            await ensureDatabaseInitialized();
-
-            next();
-
-        } catch (error) {
-
-            console.error(
-                '❌ Vercel database initialization error:',
-                error
-            );
-
-            if (!res.headersSent) {
-
-                res.status(503).json({
-
-                    success: false,
-
-                    message: 'Database connection or initialization failed.',
-
-                    error: process.env.NODE_ENV === 'production'
-                        ? 'Service temporarily unavailable'
-                        : error.message
-
-                });
-            }
-        }
-
-    });
-
-}
-
-// ============================================================
-// 22. START SERVER LOCALLY / EXPORT FOR VERCEL
+// 23. START SERVER LOCALLY / EXPORT FOR VERCEL
 // ============================================================
 
 // Vercel automatically provides process.env.VERCEL.
@@ -862,6 +908,10 @@ if (!isServerless) {
 
                 console.log(
                     '💰 School Bills routes registered at /bills'
+                );
+
+                console.log(
+                    '🔐 Admin Bills Access routes registered at /api/bills-access'
                 );
 
                 console.log(
@@ -941,7 +991,7 @@ if (!isServerless) {
 }
 
 // ============================================================
-// 23. EXPORT EXPRESS APPLICATION
+// 24. EXPORT EXPRESS APPLICATION
 // ============================================================
 
 module.exports = app;
