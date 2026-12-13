@@ -18,8 +18,13 @@ const { getTenantFilter } = require('../utils/helpers');
 //
 // pushType:
 //   test = push test score /20
+//          ONLY testScore is modified.
+//          Note, Assignment and Exam are preserved.
+//
 //   exam = add exam increment /20
 //          cumulative examination maximum /60
+//          Existing Exam logic preserved.
+//
 // ============================================================
 
 
@@ -205,10 +210,6 @@ const verifyTeacherAssignment = async ({
 
     const tenantWhere = getTenantWhere(req, adminId);
 
-    // Each teacher must have an active assignment.
-    // Two teachers can independently access the same
-    // class and subject when both have active assignments.
-
     const assignment = await prisma.teacherAssignment.findFirst({
         where: {
             ...tenantWhere,
@@ -356,6 +357,8 @@ const prepareCAData = async ({
     examScore
 }) => {
 
+    // NULL MEANS PRESERVE EXISTING DATABASE SCORE.
+
     const newTestScore =
         testScore === null
             ? Number(previous?.testScore || 0)
@@ -432,8 +435,6 @@ const saveCARecord = async ({
             sessionId
         });
 
-        // NEVER modify approved results.
-
         if (existing?.status === 'approved') {
             return 'skipped';
         }
@@ -495,43 +496,17 @@ const processTestResult = async ({
     overwriteTestScore
 }) => {
 
+    // Only validate the Test score.
+    // Note, Assignment and Exam are NOT part of a Test push.
+
     const testScoreResult = validateScore(
         assessment.testScore,
         20,
         'testScore'
     );
 
-    const noteScoreResult = validateScore(
-        assessment.noteTakingScore,
-        10,
-        'noteTakingScore'
-    );
-
-    const assignmentScoreResult = validateScore(
-        assessment.assignmentScore,
-        10,
-        'assignmentScore'
-    );
-
-    const examScoreResult = validateScore(
-        assessment.examScore,
-        60,
-        'examScore'
-    );
-
-    const validations = [
-        testScoreResult,
-        noteScoreResult,
-        assignmentScoreResult,
-        examScoreResult
-    ];
-
-    const invalidResult = validations.find(
-        (item) => !item.valid
-    );
-
-    if (invalidResult) {
-        throw new Error(invalidResult.message);
+    if (!testScoreResult.valid) {
+        throw new Error(testScoreResult.message);
     }
 
     if (testScoreResult.value === null) {
@@ -552,9 +527,15 @@ const processTestResult = async ({
             sessionId
         });
 
+        // NEVER MODIFY APPROVED RESULTS.
+
         if (existing?.status === 'approved') {
             return 'skipped';
         }
+
+        // ----------------------------------------------------
+        // UPDATE ONLY TEST SCORE
+        // ----------------------------------------------------
 
         const previousTestScore =
             Number(existing?.testScore || 0);
@@ -566,16 +547,30 @@ const processTestResult = async ({
                 20
             );
 
+        // ----------------------------------------------------
+        // PRESERVE NOTE, ASSIGNMENT AND EXAM
+        //
+        // Passing NULL tells prepareCAData() to use the
+        // existing database values instead of incoming
+        // frontend values.
+        // ----------------------------------------------------
+
         const data = await prepareCAData({
             previous: existing,
             teacherId,
             adminId,
             testId,
+
             testScore: newTestScore,
-            noteTakingScore: noteScoreResult.value,
-            assignmentScore: assignmentScoreResult.value,
-            examScore: examScoreResult.value
+
+            noteTakingScore: null,
+            assignmentScore: null,
+            examScore: null
         });
+
+        // ----------------------------------------------------
+        // UPDATE EXISTING RECORD
+        // ----------------------------------------------------
 
         if (existing) {
 
@@ -596,6 +591,10 @@ const processTestResult = async ({
                 ? 'updated'
                 : 'skipped';
         }
+
+        // ----------------------------------------------------
+        // CREATE NEW RECORD
+        // ----------------------------------------------------
 
         await tx.continuousAssessment.create({
             data: {
@@ -618,6 +617,7 @@ const processTestResult = async ({
 
 // ============================================================
 // 10. PROCESS EXAM RESULT
+// EXISTING WORKING LOGIC PRESERVED
 // ============================================================
 
 const processExamResult = async ({
