@@ -2605,4 +2605,8 @@ router.get('/summary', async (req, res) => {
     }
 });
 
+
+// Expose the existing bill builder for WhatsApp enquiries.
+router.buildStudentBillData = buildStudentBillData;
+
 module.exports = router;

@@ -54,17 +54,17 @@ model Admin {
   questions             Question[]
   questionSets          QuestionSet[]
   submissions           StudentSubmission[]
-  attendances            Attendance[]
-  continuousAssessments  ContinuousAssessment[]
-  gradingSystems         GradingSystem[]
-  classTeacherComments   ClassTeacherComment[]
-  teacherComments        TeacherComment[]
-  principalComments      PrincipalComment[]
-  resultAccessSchedules  ResultAccessSchedule[]
-  schoolOpenDays         SchoolOpenDays[]
-  siteInformation        SiteInformation?
-  teacherAssignments     TeacherAssignment[]
-  resultPins             ResultPin[]
+  attendances           Attendance[]
+  continuousAssessments ContinuousAssessment[]
+  gradingSystems        GradingSystem[]
+  classTeacherComments  ClassTeacherComment[]
+  teacherComments       TeacherComment[]
+  principalComments     PrincipalComment[]
+  resultAccessSchedules ResultAccessSchedule[]
+  schoolOpenDays        SchoolOpenDays[]
+  siteInformation       SiteInformation?
+  teacherAssignments    TeacherAssignment[]
+  resultPins            ResultPin[]
   testAttempts           TestAttempt[]
 
   // Bills Management Relations
@@ -73,6 +73,9 @@ model Admin {
   classBills       ClassBill[]
   classBillItems   ClassBillItem[]
   studentBillItems StudentBillItem[]
+
+  // Parent WhatsApp Bill Enquiry Relations
+  parentWhatsAppLinks ParentWhatsAppLink[]
 
   networkSettings Json?
 }
@@ -254,6 +257,9 @@ model Student {
 
   // Bills Management Relations
   studentBillItems StudentBillItem[]
+
+  // Parent WhatsApp Bill Enquiry Relations
+  parentWhatsAppLinks ParentWhatsAppLink[]
 
   @@unique([adminId, admissionNumber])
   @@index([adminId])
@@ -1025,7 +1031,43 @@ model StudentBillItem {
 }
 
 // ============================================================
-// MOBILE SYNC EVENT
+// 32. PARENT WHATSAPP ACCESS
+// Approved parent/guardian numbers for student bill enquiries.
+// ============================================================
+
+
+model ParentWhatsAppLink {
+  id        Int      @id @default(autoincrement())
+  adminId   Int
+  studentId Int
+
+  // International phone number, digits only.
+  // Example: 2348012345678
+  phone String
+
+  parentName String?
+  isActive   Boolean  @default(true)
+
+  // Set when the school administrator approves the link.
+  approvedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  admin   Admin   @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  // A parent can have multiple children.
+  // A child can have multiple approved guardians.
+  @@unique([adminId, studentId, phone])
+
+  // Used when verifying a WhatsApp sender.
+  @@index([adminId, phone, isActive])
+  @@index([studentId])
+}
+
+// ============================================================
+// 33. MOBILE SYNC EVENT
 // Prevents the same mobile event from being processed twice.
 // ============================================================
 

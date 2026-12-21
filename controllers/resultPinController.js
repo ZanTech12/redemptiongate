@@ -141,86 +141,144 @@ exports.getPins = async (req, res) => {
 // ============================================
 // PUBLIC: Check Result using PIN (5 Successful Views Limit)
 // ============================================
+
 exports.checkResultPublic = async (req, res) => {
     try {
         const { admissionNumber, pin, schoolCode } = req.body;
 
         if (!admissionNumber || !pin || !schoolCode) {
-            return res.status(400).json({ success: false, message: 'Admission Number, PIN, and School Code are required' });
+            return res.status(400).json({
+                success: false,
+                message: 'Admission Number, PIN, and School Code are required'
+            });
         }
 
-        // 1. Find the school by School Code
+        // 1. FIND SCHOOL
         const school = await prisma.admin.findFirst({
-            where: { schoolCode: schoolCode, isActive: true }
+            where: {
+                schoolCode: String(schoolCode).trim(),
+                isActive: true
+            }
         });
 
         if (!school) {
-            return res.status(404).json({ success: false, message: 'School not found or inactive' });
+            return res.status(404).json({
+                success: false,
+                message: 'School not found or inactive'
+            });
         }
 
-        // 2. Find the student by Admission Number
+        // 2. FIND STUDENT
         const student = await prisma.student.findFirst({
-            where: { 
-                admissionNumber, 
+            where: {
+                admissionNumber: String(admissionNumber).trim(),
                 adminId: school.id,
-                isDeleted: false 
+                isDeleted: false
             }
         });
 
         if (!student) {
-            return res.status(404).json({ success: false, message: 'Student not found' });
+            return res.status(404).json({
+                success: false,
+                message: 'Student not found'
+            });
         }
 
-        // ✅ ADDED: Fetch Class Name using classId
-        let className = "N/A";
-        if (student?.classId) {
-            const classData = await prisma.class.findUnique({
-                where: { id: student.classId }
+        // 3. VALIDATE RESULT PIN
+        const validPin = await prisma.resultPin.findFirst({
+            where: {
+                pin: String(pin).trim(),
+                adminId: school.id,
+                studentId: student.id
+            }
+        });
+
+        if (!validPin) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid PIN for this student'
             });
+        }
+
+        // ============================================
+        // 4. CHECK ADMINISTRATIVE RESULT BLOCK
+        // ============================================
+
+        if (student.resultAccessBlocked === true) {
+            return res.status(403).json({
+                success: false,
+                blocked: true,
+                code: 'STUDENT_RESULT_BLOCKED',
+                message:
+                    student.resultBlockReason ||
+                    'Your result access has been blocked by the school administration. Please contact the school.'
+            });
+        }
+
+        // ============================================
+        // 5. CHECK OUTSTANDING SCHOOL FEES
+        // ============================================
+
+        if (
+            student.owingFees === true &&
+            student.feesAccessGranted !== true
+        ) {
+            return res.status(403).json({
+                success: false,
+                blocked: true,
+                code: 'FEES_OUTSTANDING',
+                message:
+                    'Your result access is currently blocked because you have outstanding school fees. Please contact the school administration to settle your outstanding fees or request authorization to view your result.'
+            });
+        }
+
+        // ============================================
+        // 6. CHECK FIVE SUCCESSFUL VIEWS LIMIT
+        // ============================================
+
+        if (validPin.usageCount >= 5) {
+            return res.status(400).json({
+                success: false,
+                message:
+                    'This PIN has expired. You have reached the maximum limit of 5 views. Kindly contact the school administration for another PIN.'
+            });
+        }
+
+        // ============================================
+        // 7. FETCH CLASS NAME
+        // ============================================
+
+        let className = "N/A";
+
+        if (student.classId) {
+            const classData = await prisma.class.findUnique({
+                where: {
+                    id: student.classId
+                }
+            });
+
             if (classData) {
                 className = `${classData.name} ${classData.section || ''}`.trim();
             }
         }
 
-        // 3. Validate the PIN
-        const validPin = await prisma.resultPin.findFirst({
-            where: { 
-                pin, 
-                adminId: school.id,
-                studentId: student.id 
-            }
-        });
+        // ============================================
+        // 8. FETCH TERM AND SESSION
+        // ============================================
 
-        // If PIN doesn't match, return error (DO NOT COUNT ERRORS)
-        if (!validPin) {
-            return res.status(400).json({ success: false, message: 'Invalid PIN for this student' });
-        }
-
-        // ✅ 4. CHECK 5 VIEWS LIMIT
-        if (validPin.usageCount >= 5) {
-            return res.status(400).json({ success: false, message: 'This PIN has expired. You have reached the maximum limit of 5 views. Kindly contact the school in request for another one.' });
-        }
-
-        // ✅ 5. INCREMENT USAGE COUNT ON SUCCESS
-        const newCount = validPin.usageCount + 1;
-        const trialsLeft = 5 - newCount;
-
-        await prisma.resultPin.update({
-            where: { id: validPin.id },
-            data: { 
-                usageCount: newCount,
-                isUsed: newCount >= 5 ? true : false, 
-                usedAt: newCount >= 5 ? new Date() : validPin.usedAt
-            }
-        });
-
-        // 6. Fetch Term and Session details manually
         const [term, session] = await Promise.all([
-            prisma.term.findUnique({ where: { id: validPin.termId } }),
-            prisma.session.findUnique({ where: { id: validPin.sessionId } })
+            prisma.term.findUnique({
+                where: { id: validPin.termId }
+            }),
+            prisma.session.findUnique({
+                where: { id: validPin.sessionId }
+            })
         ]);
 
-        // 7. Fetch Student Results
+        // ============================================
+        // 9. FETCH STUDENT RESULTS
+        // ============================================
+
         const results = await prisma.continuousAssessment.findMany({
             where: {
                 studentId: student.id,
@@ -231,78 +289,283 @@ exports.checkResultPublic = async (req, res) => {
         });
 
         if (results.length > 0) {
-            const subjectIds = [...new Set(results.map(r => r.subjectId))];
+            const subjectIds = [
+                ...new Set(results.map(r => r.subjectId))
+            ];
+
             const subjects = await prisma.subject.findMany({
-                where: { id: { in: subjectIds } }
+                where: {
+                    id: { in: subjectIds }
+                }
             });
-            const subjectMap = new Map(subjects.map(s => [s.id, s]));
+
+            const subjectMap = new Map(
+                subjects.map(s => [s.id, s])
+            );
+
             results.forEach(r => {
                 r.subject = subjectMap.get(r.subjectId) || null;
             });
         }
 
-        // 8. Fetch Comments
+        // ============================================
+        // 10. FETCH CLASS TEACHER COMMENT
+        // ============================================
+
         const classTeacherComment = await prisma.classTeacherComment.findFirst({
-            where: { 
-                studentId: student.id, 
-                term: term?.name || "",     
-                session: session?.name || "" 
+            where: {
+                studentId: student.id,
+                term: term?.name || "",
+                session: session?.name || ""
             }
         });
+
+        // ============================================
+        // 11. FETCH PRINCIPAL COMMENT
+        // ============================================
 
         const principalComment = await prisma.principalComment.findFirst({
-            where: { 
-                studentId: student.id, 
-                termId: validPin.termId, 
-                sessionId: validPin.sessionId 
+            where: {
+                studentId: student.id,
+                termId: validPin.termId,
+                sessionId: validPin.sessionId
             }
         });
 
-        // ✅ 9. FETCH ATTENDANCE DATA
-        let timesPresent = 0, timesOpen = 0;
-        const attendanceRecord = await prisma.attendance.findFirst({ 
-            where: { 
-                adminId: school.id, 
-                studentId: student.id, 
-                term: term?.name, 
-                session: session?.name 
-            } 
-        });
-        if (attendanceRecord) timesPresent = attendanceRecord.timesPresent || 0;
+        // ============================================
+        // 12. FETCH ATTENDANCE DATA
+        // ============================================
 
-        const schoolOpenDaysRecord = await prisma.schoolOpenDays.findFirst({ 
-            where: { adminId: school.id, termId: validPin.termId, sessionId: validPin.sessionId } 
-        });
-        if (schoolOpenDaysRecord) timesOpen = schoolOpenDaysRecord.timesOpen || 0;
+        let timesPresent = 0;
+        let timesOpen = 0;
 
-        // 10. Return the full report card data
-        res.json({
+        const attendanceRecord = await prisma.attendance.findFirst({
+            where: {
+                adminId: school.id,
+                studentId: student.id,
+                term: term?.name,
+                session: session?.name
+            }
+        });
+
+        if (attendanceRecord) {
+            timesPresent = attendanceRecord.timesPresent || 0;
+        }
+
+        const schoolOpenDaysRecord = await prisma.schoolOpenDays.findFirst({
+            where: {
+                adminId: school.id,
+                termId: validPin.termId,
+                sessionId: validPin.sessionId
+            }
+        });
+
+        if (schoolOpenDaysRecord) {
+            timesOpen = schoolOpenDaysRecord.timesOpen || 0;
+        }
+
+        // ============================================
+        // 13. INCREMENT PIN USAGE
+        // Only after all access checks and result
+        // retrieval operations have succeeded.
+        // ============================================
+
+        const newCount = validPin.usageCount + 1;
+        const trialsLeft = 5 - newCount;
+
+        await prisma.resultPin.update({
+            where: {
+                id: validPin.id
+            },
+            data: {
+                usageCount: newCount,
+                isUsed: newCount >= 5,
+                usedAt: newCount >= 5
+                    ? new Date()
+                    : validPin.usedAt
+            }
+        });
+
+        // ============================================
+        // 14. RETURN FULL REPORT CARD
+        // ============================================
+
+        return res.json({
             success: true,
             data: {
                 student: {
-                    id: student.id, 
+                    id: student.id,
                     firstName: student.firstName,
                     lastName: student.lastName,
                     admissionNumber: student.admissionNumber,
-                    gender: student.gender || "N/A", 
-                    className: className, 
-                    profileImage: student.profileImage 
+                    gender: student.gender || "N/A",
+                    className,
+                    profileImage: student.profileImage
                 },
-                term: term,       
-                session: session, 
+
+                term,
+                session,
                 results,
                 classTeacherComment,
                 principalComment,
-                attendance: { // ✅ ADDED ATTENDANCE TO RESPONSE
+
+                attendance: {
                     timesPresent,
                     timesOpen
                 },
-                trialsLeft: trialsLeft 
+
+                trialsLeft
             }
         });
 
     } catch (error) {
         console.error('Error checking result:', error);
-        res.status(500).json({ success: false, message: error.message });
+
+        return res.status(500).json({
+            success: false,
+            message: error.message
+        });
+    }
+};
+
+
+
+// ============================================
+// AFOOBOT: Retrieve a student's assigned Result PIN(s)
+// ============================================
+exports.getStudentResultPinsForWhatsApp = async (req, res) => {
+    try {
+        const { schoolCode, admissionNumber, firstName } = req.body;
+
+        if (!schoolCode || !admissionNumber || !firstName) {
+            return res.status(400).json({
+                success: false,
+                message: "School Code, Admission Number and First Name are required."
+            });
+        }
+
+        // 1. Verify the school
+        const school = await prisma.admin.findFirst({
+            where: {
+                schoolCode: schoolCode.trim(),
+                isActive: true
+            },
+            select: {
+                id: true,
+                schoolName: true
+            }
+        });
+
+        if (!school) {
+            return res.status(404).json({
+                success: false,
+                message: "School not found or inactive."
+            });
+        }
+
+        // 2. Verify the student using admission number and first name
+        const student = await prisma.student.findFirst({
+            where: {
+                admissionNumber: admissionNumber.trim(),
+                firstName: {
+                    equals: firstName.trim(),
+                    mode: "insensitive"
+                },
+                adminId: school.id,
+                isDeleted: false
+            },
+            select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                admissionNumber: true
+            }
+        });
+
+        if (!student) {
+            return res.status(404).json({
+                success: false,
+                message: "Student details could not be verified. Please check the admission number and first name."
+            });
+        }
+
+        // 3. Retrieve PINs assigned specifically to this student
+        // Do not return expired or exhausted PINs.
+        const assignedPins = await prisma.resultPin.findMany({
+            where: {
+                adminId: school.id,
+                studentId: student.id,
+                isUsed: false,
+                usageCount: {
+                    lt: 5
+                }
+            },
+            orderBy: {
+                createdAt: "desc"
+            },
+            select: {
+                id: true,
+                pin: true,
+                termId: true,
+                sessionId: true,
+                usageCount: true,
+                createdAt: true
+            }
+        });
+
+        if (assignedPins.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "No available result PIN was found for this student. Please contact the school administrator."
+            });
+        }
+
+        // 4. Attach the corresponding term and session details
+        const pinsWithDetails = await Promise.all(
+            assignedPins.map(async (item) => {
+                const [term, session] = await Promise.all([
+                    prisma.term.findUnique({
+                        where: { id: item.termId },
+                        select: { id: true, name: true }
+                    }),
+                    prisma.session.findUnique({
+                        where: { id: item.sessionId },
+                        select: { id: true, name: true }
+                    })
+                ]);
+
+                return {
+                    pin: item.pin,
+                    term,
+                    session,
+                    usageCount: item.usageCount,
+                    trialsLeft: Math.max(0, 5 - item.usageCount),
+                    generatedAt: item.createdAt
+                };
+            })
+        );
+
+        // 5. Return the student's PIN information
+        return res.status(200).json({
+            success: true,
+            message: "Student result PIN retrieved successfully.",
+            data: {
+                schoolName: school.schoolName,
+                student: {
+                    firstName: student.firstName,
+                    lastName: student.lastName,
+                    admissionNumber: student.admissionNumber
+                },
+                pins: pinsWithDetails
+            }
+        });
+
+    } catch (error) {
+        console.error("WhatsApp result PIN enquiry error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to retrieve the result PIN at this time."
+        });
     }
 };

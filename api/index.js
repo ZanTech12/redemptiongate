@@ -16,6 +16,8 @@
 // - School Bills Management
 // - Admin Bills Page Password Protection
 // - Teacher CA Push Test Results
+// - AFOOBOT WhatsApp School Bill Enquiries
+// - AFOOBOT WhatsApp Student Result PIN Enquiries
 // ============================================================
 
 require('dotenv').config();
@@ -35,11 +37,8 @@ const { authenticateToken } = require('../middlewares/authMiddleware');
 
 const app = express();
 
-// Vercel serverless detection.
-// Declare this before registering middleware.
 const isServerless = !!process.env.VERCEL;
 
-// Cache database initialization within each warm serverless instance.
 let databaseInitializationPromise = null;
 
 // ============================================================
@@ -82,22 +81,18 @@ const corsOptions = {
 
     origin: function (origin, callback) {
 
-        // Allow all origins during development
         if (process.env.NODE_ENV !== 'production') {
             return callback(null, true);
         }
 
-        // Allow requests without an Origin header
         if (!origin) {
             return callback(null, true);
         }
 
-        // Explicitly allowed origins
         if (allowedOrigins.includes(origin)) {
             return callback(null, true);
         }
 
-        // Approved development/domain aliases
         try {
 
             const host = new URL(origin).hostname;
@@ -118,7 +113,6 @@ const corsOptions = {
                 return callback(null, true);
             }
 
-            // Allow localhost and private-network origins
             if (
                 host === 'localhost' ||
                 host === '127.0.0.1' ||
@@ -133,10 +127,10 @@ const corsOptions = {
             }
 
         } catch (error) {
-            // Invalid origin: continue to reject
+            // Invalid origin
         }
 
-        console.log(`🚫 Blocked by CORS: ${origin}`);
+        console.log(`Blocked by CORS: ${origin}`);
 
         return callback(new Error('Not allowed by CORS'));
     },
@@ -154,7 +148,8 @@ const corsOptions = {
         'Content-Type',
         'Authorization',
         'x-auth-token',
-        'X-Bills-Access'
+        'X-Bills-Access',
+        'x-bot-secret'
     ],
 
     credentials: true,
@@ -245,9 +240,6 @@ if (frontendBuild) {
 // 8. HEALTH CHECK
 // ============================================================
 
-// Public application health check.
-// This does not require a successful database connection.
-
 app.get('/api/health', (req, res) => {
 
     res.status(200).json({
@@ -267,7 +259,6 @@ app.get('/api/health', (req, res) => {
 
 // ============================================================
 // 9. DATABASE CONNECTION
-// Local / Desktop / Vercel
 // ============================================================
 
 async function connectDB() {
@@ -277,13 +268,13 @@ async function connectDB() {
         await prisma.$connect();
 
         console.log(
-            '✅ PostgreSQL Database connected successfully!'
+            'PostgreSQL Database connected successfully!'
         );
 
     } catch (err) {
 
         console.error(
-            '❌ PostgreSQL Connection Error:',
+            'PostgreSQL Connection Error:',
             err
         );
 
@@ -293,7 +284,6 @@ async function connectDB() {
 
 // ============================================================
 // 10. AUTOMATIC SUPERADMIN INITIALIZATION
-// Local / Desktop / Vercel
 // ============================================================
 
 const initializeSuperAdmin = async () => {
@@ -340,13 +330,13 @@ const initializeSuperAdmin = async () => {
             });
 
             console.log(
-                '✅ Default SuperAdmin created successfully!'
+                'Default SuperAdmin created successfully!'
             );
 
         } else {
 
             console.log(
-                '✅ SuperAdmin already exists.'
+                'SuperAdmin already exists.'
             );
 
         }
@@ -354,7 +344,7 @@ const initializeSuperAdmin = async () => {
     } catch (error) {
 
         console.error(
-            '❌ Error initializing SuperAdmin:',
+            'Error initializing SuperAdmin:',
             error.message
         );
 
@@ -366,9 +356,6 @@ const initializeSuperAdmin = async () => {
 // ============================================================
 // 11. VERCEL DATABASE INITIALIZATION
 // ============================================================
-
-// This function is cached within each warm Vercel instance.
-// Different Vercel instances have independent initialization caches.
 
 async function ensureDatabaseInitialized() {
 
@@ -383,7 +370,7 @@ async function ensureDatabaseInitialized() {
                 await initializeSuperAdmin();
 
                 console.log(
-                    '☁️ Vercel database initialization completed.'
+                    'Vercel database initialization completed.'
                 );
 
             } catch (error) {
@@ -403,12 +390,6 @@ async function ensureDatabaseInitialized() {
 // 12. VERCEL DATABASE INITIALIZATION MIDDLEWARE
 // ============================================================
 
-// IMPORTANT:
-// This middleware MUST be registered before database-dependent
-// routes and before the global 404 handler.
-//
-// The health endpoint above remains public.
-
 if (isServerless) {
 
     app.use(async (req, res, next) => {
@@ -422,7 +403,7 @@ if (isServerless) {
         } catch (error) {
 
             console.error(
-                '❌ Vercel database initialization error:',
+                'Vercel database initialization error:',
                 error
             );
 
@@ -448,13 +429,7 @@ if (isServerless) {
 
 // ============================================================
 // 13. SECURE STATIC FILE SERVING FOR UPLOADS
-// Authenticated + path-traversal protection
 // ============================================================
-
-// IMPORTANT:
-// Vercel serverless filesystem is not persistent.
-// Use Cloudinary, S3 or another persistent storage provider
-// for production uploads.
 
 const uploadsDir = firstExisting([
     path.join(__dirname, 'uploads'),
@@ -471,7 +446,6 @@ app.use('/uploads', authenticateToken, (req, res) => {
         '.' + path.sep + req.path
     );
 
-    // Prevent directory traversal
     if (
         filePath !== resolvedRoot &&
         !filePath.startsWith(resolvedRoot + path.sep)
@@ -599,6 +573,18 @@ const resultPinRoutes = require('../routes/resultPinRoutes');
 const billRoutes = require('../routes/bills');
 
 // ============================================================
+// WHATSAPP SCHOOL BILL ENQUIRY ROUTES
+// ============================================================
+
+const whatsappBillRoutes = require('../routes/whatsappBillRoutes');
+
+// ============================================================
+// WHATSAPP STUDENT RESULT PIN ENQUIRY ROUTES
+// ============================================================
+
+const whatsappResultPinRoutes = require('../routes/whatsappResultPinRoutes');
+
+// ============================================================
 // ADMIN BILLS PAGE PASSWORD ACCESS ROUTES
 // ============================================================
 
@@ -626,7 +612,6 @@ const syncRoutes = require('../routes/syncRoutes');
 // 17. MOUNT ROUTES
 // ============================================================
 
-// Root API endpoint
 app.get('/', (req, res) => {
 
     res.json({
@@ -696,7 +681,6 @@ app.use('/continuous-assessments', continuousAssessmentRoutes);
 
 // ============================================================
 // 18. SPECIFIC ADMIN ROUTES
-// These must come before generic /admin routes
 // ============================================================
 
 app.use('/admin/ca', adminCaRoutes);
@@ -707,22 +691,11 @@ app.use('/admin/result-pins', resultPinRoutes);
 // TEACHER CA PUSH ROUTES
 // ============================================================
 
-// POST /api/teacher-ca/push-test-results
-// Authenticated teacher pushes test results.
-
 app.use('/api/teacher-ca', teacherCaPushRoutes);
 
 // ============================================================
 // ADMIN BILLS PAGE PASSWORD ACCESS
 // ============================================================
-
-// Public access endpoints for the Bills Page lock screen.
-//
-// GET  /api/bills-access/status
-// POST /api/bills-access/verify
-// GET  /api/bills-access/validate
-//
-// The password gate is separate from normal admin authentication.
 
 app.use('/api/bills-access', billsAccessRoutes);
 
@@ -730,30 +703,29 @@ app.use('/api/bills-access', billsAccessRoutes);
 // SCHOOL BILLS MANAGEMENT
 // ============================================================
 
-// IMPORTANT:
-// The frontend Bills API calls these routes:
-//
-// GET    /bills/categories
-// GET    /bills/items
-// GET    /bills/class-bills
-// GET    /bills/class-bills/:id
-// GET    /bills/class-bills/:id/students
-// GET    /bills/class-bill-items/:id
-// GET    /bills/students/:studentId/bill
-// GET    /bills/students/:studentId/bill-items
-// GET    /bills/student-bill-items/:id
-// GET    /bills/summary
-// GET    /bills/reports/class-bills
-//
-// The previous code imported billRoutes but did not mount it.
-// This registration fixes that missing route.
-
 app.use('/bills', billRoutes);
 
-// Bills Page password access alias.
-// Retained for the frontend using /bills-access.
-
 app.use('/bills-access', billsAccessRoutes);
+
+// ============================================================
+// AFOOBOT WHATSAPP SCHOOL BILL ENQUIRY
+// ============================================================
+
+// POST /api/whatsapp-bill/student-enquiry
+// Dedicated route for secure AFOOBOT-to-ABACK communication.
+
+app.use('/api/whatsapp-bill', whatsappBillRoutes);
+
+// ============================================================
+// AFOOBOT WHATSAPP STUDENT RESULT PIN ENQUIRY
+// ============================================================
+
+// POST /api/whatsapp-result-pin/student-enquiry
+// Students can retrieve their own assigned result PINs
+// using school code, admission number and first name.
+// Protected by the dedicated WhatsApp bot authentication middleware.
+
+app.use('/api/whatsapp-result-pin', whatsappResultPinRoutes);
 
 // Attendance
 app.use('/attendance', attendanceRoutes);
@@ -774,15 +746,9 @@ app.use('/result-schedules', resultScheduleRoutes);
 app.use('/e-notes', eNoteRoutes);
 
 // AI Lesson Notes
-// POST /api/ai/lesson-notes/generate
-// GET  /api/ai/lesson-notes
-
 app.use('/api/ai', aiLessonNoteRoutes);
 
 // Synchronization
-// POST /sync/to-online
-// POST /sync/to-local
-
 app.use('/sync', syncRoutes);
 
 // Generic Admin routes
@@ -790,7 +756,6 @@ app.use('/admin', adminUtilityRoutes);
 
 // ============================================================
 // 19. ROOT-MOUNTED ROUTES
-// Keep these LAST among specific routes
 // ============================================================
 
 app.use('/', diagnosticRoutes);
@@ -844,6 +809,7 @@ app.use((req, res, next) => {
         message: 'Route not found'
 
     });
+
 });
 
 // ============================================================
@@ -875,9 +841,6 @@ app.use((err, req, res, next) => {
 // 23. START SERVER LOCALLY / EXPORT FOR VERCEL
 // ============================================================
 
-// Vercel automatically provides process.env.VERCEL.
-// Do not use NODE_ENV to determine serverless mode.
-
 if (!isServerless) {
 
     const PORT = process.env.PORT || 5000;
@@ -891,40 +854,48 @@ if (!isServerless) {
             app.listen(PORT, () => {
 
                 console.log(
-                    `🚀 Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`
+                    `Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`
                 );
 
                 console.log(
-                    `🌐 Allowed CORS Origins: ${allowedOrigins.join(', ')}`
+                    `Allowed CORS Origins: ${allowedOrigins.join(', ')}`
                 );
 
                 console.log(
-                    '🤖 Groq AI Lesson Note routes registered at /api/ai'
+                    'Groq AI Lesson Note routes registered at /api/ai'
                 );
 
                 console.log(
-                    '🔄 Synchronization routes registered at /sync'
+                    'Synchronization routes registered at /sync'
                 );
 
                 console.log(
-                    '💰 School Bills routes registered at /bills'
+                    'School Bills routes registered at /bills'
                 );
 
                 console.log(
-                    '🔐 Admin Bills Access routes registered at /api/bills-access'
+                    'WhatsApp Bill enquiry route registered at /api/whatsapp-bill'
                 );
 
                 console.log(
-                    '📤 Teacher CA Push route registered at /api/teacher-ca'
+                    'WhatsApp Result PIN enquiry route registered at /api/whatsapp-result-pin'
                 );
 
                 console.log(
-                    '📚 React frontend:',
+                    'Admin Bills Access routes registered at /api/bills-access'
+                );
+
+                console.log(
+                    'Teacher CA Push route registered at /api/teacher-ca'
+                );
+
+                console.log(
+                    'React frontend:',
                     frontendBuild || 'Not found'
                 );
 
                 console.log(
-                    '📁 Upload directory:',
+                    'Upload directory:',
                     uploadsDir
                 );
 
@@ -933,7 +904,7 @@ if (!isServerless) {
         } catch (err) {
 
             console.error(
-                `❌ Failed to start server on port ${PORT}:`,
+                `Failed to start server on port ${PORT}:`,
                 err.message
             );
 
@@ -942,7 +913,7 @@ if (!isServerless) {
     }).catch(err => {
 
         console.error(
-            '❌ Failed to connect to database or start server:',
+            'Failed to connect to database or start server:',
             err
         );
 
@@ -950,11 +921,10 @@ if (!isServerless) {
 
     });
 
-    // Process error handlers
     process.on('exit', (code) => {
 
         console.log(
-            `\n⚠️ Process is exiting with code: ${code}`
+            `\nProcess is exiting with code: ${code}`
         );
 
     });
@@ -962,7 +932,7 @@ if (!isServerless) {
     process.on('uncaughtException', (err) => {
 
         console.error(
-            '❌ UNCAUGHT EXCEPTION:',
+            'UNCAUGHT EXCEPTION:',
             err
         );
 
@@ -973,19 +943,18 @@ if (!isServerless) {
     process.on('unhandledRejection', (reason) => {
 
         console.error(
-            '❌ UNHANDLED REJECTION:',
+            'UNHANDLED REJECTION:',
             reason
         );
 
     });
 
-    // Keep Node alive for desktop / packaged environments
     setInterval(() => {}, 1000);
 
 } else {
 
     console.log(
-        '☁️ Serverless (Vercel) mode — app exported; Prisma connects lazily.'
+        'Serverless (Vercel) mode - app exported; Prisma connects lazily.'
     );
 
 }
