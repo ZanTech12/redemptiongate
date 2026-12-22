@@ -430,8 +430,10 @@ exports.checkResultPublic = async (req, res) => {
 
 
 
+
 // ============================================
-// AFOOBOT: Retrieve a student's assigned Result PIN(s)
+// AFOOBOT: Retrieve Student Result PIN(s)
+// ACTIVE TERM ONLY
 // ============================================
 exports.getStudentResultPinsForWhatsApp = async (req, res) => {
     try {
@@ -463,7 +465,7 @@ exports.getStudentResultPinsForWhatsApp = async (req, res) => {
             });
         }
 
-        // 2. Verify the student using admission number and first name
+        // 2. Verify the student
         const student = await prisma.student.findFirst({
             where: {
                 admissionNumber: admissionNumber.trim(),
@@ -489,12 +491,34 @@ exports.getStudentResultPinsForWhatsApp = async (req, res) => {
             });
         }
 
-        // 3. Retrieve PINs assigned specifically to this student
-        // Do not return expired or exhausted PINs.
+        // 3. Retrieve the school's ACTIVE TERM ONLY
+        const activeTerm = await prisma.term.findFirst({
+            where: {
+                adminId: school.id,
+                status: "active",
+                isActive: true
+            },
+            select: {
+                id: true,
+                name: true,
+                sessionId: true
+            }
+        });
+
+        if (!activeTerm) {
+            return res.status(404).json({
+                success: false,
+                message: "There is currently no active academic term for this school."
+            });
+        }
+
+        // 4. Retrieve available PINs for the ACTIVE TERM ONLY
         const assignedPins = await prisma.resultPin.findMany({
             where: {
                 adminId: school.id,
                 studentId: student.id,
+                termId: activeTerm.id,
+                sessionId: activeTerm.sessionId,
                 isUsed: false,
                 usageCount: {
                     lt: 5
@@ -506,8 +530,6 @@ exports.getStudentResultPinsForWhatsApp = async (req, res) => {
             select: {
                 id: true,
                 pin: true,
-                termId: true,
-                sessionId: true,
                 usageCount: true,
                 createdAt: true
             }
@@ -516,45 +538,49 @@ exports.getStudentResultPinsForWhatsApp = async (req, res) => {
         if (assignedPins.length === 0) {
             return res.status(404).json({
                 success: false,
-                message: "No available result PIN was found for this student. Please contact the school administrator."
+                message: `No available result PIN was found for this student in ${activeTerm.name}. Please contact the school administrator.`
             });
         }
 
-        // 4. Attach the corresponding term and session details
-        const pinsWithDetails = await Promise.all(
-            assignedPins.map(async (item) => {
-                const [term, session] = await Promise.all([
-                    prisma.term.findUnique({
-                        where: { id: item.termId },
-                        select: { id: true, name: true }
-                    }),
-                    prisma.session.findUnique({
-                        where: { id: item.sessionId },
-                        select: { id: true, name: true }
-                    })
-                ]);
+        // 5. Retrieve the active term's session
+        const session = await prisma.session.findUnique({
+            where: {
+                id: activeTerm.sessionId
+            },
+            select: {
+                id: true,
+                name: true
+            }
+        });
 
-                return {
-                    pin: item.pin,
-                    term,
-                    session,
-                    usageCount: item.usageCount,
-                    trialsLeft: Math.max(0, 5 - item.usageCount),
-                    generatedAt: item.createdAt
-                };
-            })
-        );
+        // 6. Attach active term and session details to each PIN
+        const pinsWithDetails = assignedPins.map(item => ({
+            pin: item.pin,
+            term: {
+                id: activeTerm.id,
+                name: activeTerm.name
+            },
+            session,
+            usageCount: item.usageCount,
+            trialsLeft: Math.max(0, 5 - item.usageCount),
+            generatedAt: item.createdAt
+        }));
 
-        // 5. Return the student's PIN information
+        // 7. Return student PIN information
         return res.status(200).json({
             success: true,
-            message: "Student result PIN retrieved successfully.",
+            message: "Student result PIN retrieved successfully for the active term.",
             data: {
                 schoolName: school.schoolName,
                 student: {
                     firstName: student.firstName,
                     lastName: student.lastName,
                     admissionNumber: student.admissionNumber
+                },
+                activeTerm: {
+                    id: activeTerm.id,
+                    name: activeTerm.name,
+                    session
                 },
                 pins: pinsWithDetails
             }
