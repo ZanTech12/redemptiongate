@@ -1,3 +1,24 @@
+// ============================================================
+// server.js
+// SCHOOL MANAGEMENT SYSTEM - ROOT SERVER ENTRY POINT
+//
+// Supports:
+// - Vercel Serverless
+// - Local development
+// - School LAN / Desktop server
+// - React frontend static serving
+// - PostgreSQL / Prisma
+// - Offline/Online synchronization v4.1
+// - Groq AI Lesson Notes
+// - Secure authenticated uploads
+// - Result PIN Management
+// - School Bills Management
+// - Admin Bills Page Password Protection
+// - Teacher CA Push Test Results
+// - AFOOBOT WhatsApp School Bill Enquiries
+// - AFOOBOT WhatsApp Student Result PIN Enquiries
+// - UptimeRobot API and Database Health Monitoring
+// ============================================================
 
 require('dotenv').config();
 
@@ -10,63 +31,106 @@ const fs = require('fs');
 
 const { authenticateToken } = require('./middlewares/authMiddleware');
 
+// ============================================================
+// 1. INITIALIZE EXPRESS
+// ============================================================
+
 const app = express();
 
-// ===================================================================
-// 1. CORS CONFIGURATION
-// ===================================================================
+const isServerless = !!process.env.VERCEL;
+
+let databaseInitializationPromise = null;
+
+// ============================================================
+// 2. PATH RESOLUTION
+// ============================================================
+
+const firstExisting = (candidates, mustContain) => {
+
+    return candidates.find(p =>
+        fs.existsSync(
+            mustContain ? path.join(p, mustContain) : p
+        )
+    ) || null;
+
+};
+
+// ============================================================
+// 3. CORS CONFIGURATION
+// ============================================================
 
 const allowedOrigins = process.env.CLIENT_URLS
-    ? process.env.CLIENT_URLS.split(',').map(origin => origin.trim())
+    ? process.env.CLIENT_URLS.split(',').map(origin => origin.trim()).filter(Boolean)
     : [
         'https://okispecial.com.ng',
         'https://www.okispecial.com.ng',
+
+        'https://fountainhillsschools.com.ng',
+        'https://www.fountainhillsschools.com.ng',
+
         'http://localhost:3000',
-        'http://localhost:3001'
+        'http://localhost:3001',
+        'http://localhost:5173',
+
+        'https://datforte.bimtechsolutions.com.ng',
+        'https://datforteschools.com.ng',
+        'https://www.datforteschools.com.ng'
     ];
 
 const corsOptions = {
+
     origin: function (origin, callback) {
 
-        // Allow all origins in development mode
         if (process.env.NODE_ENV !== 'production') {
             return callback(null, true);
         }
 
-        // Production CORS rules
-        if (!origin) return callback(null, true);
+        if (!origin) {
+            return callback(null, true);
+        }
 
         if (allowedOrigins.includes(origin)) {
             return callback(null, true);
         }
 
-        if (
-            origin.includes('lvh.me') ||
-            origin.includes('nip.io') ||
-            origin.includes('okispecial.com.ng')
-        ) {
-            return callback(null, true);
-        }
-
-        // Allow localhost and private-network origins
         try {
+
             const host = new URL(origin).hostname;
+
+            if (
+                host === 'lvh.me' ||
+                host.endsWith('.lvh.me') ||
+                host === 'nip.io' ||
+                host.endsWith('.nip.io') ||
+                host === 'okispecial.com.ng' ||
+                host.endsWith('.okispecial.com.ng') ||
+                host === 'fountainhillsschools.com.ng' ||
+                host.endsWith('.fountainhillsschools.com.ng') ||
+                host === 'datforteschools.com.ng' ||
+                host.endsWith('.datforteschools.com.ng') ||
+                host === 'datforte.bimtechsolutions.com.ng'
+            ) {
+                return callback(null, true);
+            }
 
             if (
                 host === 'localhost' ||
                 host === '127.0.0.1' ||
+
                 /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+
                 /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
+
                 /^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)
             ) {
                 return callback(null, true);
             }
 
-        } catch (e) {
-            // Malformed origin - continue to block
+        } catch (error) {
+            // Invalid origin
         }
 
-        console.log(`🚫 Blocked by CORS: ${origin}`);
+        console.log(`Blocked by CORS: ${origin}`);
 
         return callback(new Error('Not allowed by CORS'));
     },
@@ -83,40 +147,60 @@ const corsOptions = {
     allowedHeaders: [
         'Content-Type',
         'Authorization',
-        'x-auth-token'
+        'x-auth-token',
+        'X-Bills-Access',
+        'x-bot-secret'
     ],
 
     credentials: true,
+
     optionsSuccessStatus: 200
 };
 
 app.use(cors(corsOptions));
 
-// ===================================================================
-// 2. GLOBAL MIDDLEWARES
-// ===================================================================
+// ============================================================
+// 4. GLOBAL MIDDLEWARES
+// ============================================================
 
 app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-// ===================================================================
-// SERVE REACT FRONTEND - STATIC FILES
-// ===================================================================
+app.use(express.urlencoded({
+    extended: true,
+    limit: '50mb'
+}));
 
-const frontendBuild = path.join(
-    __dirname,
-    '..',
-    'cschoolexam',
-    'build'
-);
+// ============================================================
+// 5. PUBLIC STATIC DIRECTORY
+// ============================================================
 
-if (fs.existsSync(frontendBuild)) {
+const publicDir = firstExisting([
+    path.join(__dirname, 'public'),
+    path.join(__dirname, '..', 'public'),
+    path.join(__dirname, '..', '..', 'public')
+]);
+
+if (publicDir) {
+    app.use(express.static(publicDir));
+}
+
+// ============================================================
+// 6. REACT FRONTEND STATIC FILES
+// ============================================================
+
+const frontendBuild = firstExisting([
+    path.join(__dirname, 'cschoolexam', 'build'),
+    path.join(__dirname, '..', 'cschoolexam', 'build'),
+    path.join(__dirname, '..', '..', 'cschoolexam', 'build')
+], 'index.html');
+
+if (frontendBuild) {
     app.use(express.static(frontendBuild));
 }
 
-// ===================================================================
-// SPA ROUTES
-// ===================================================================
+// ============================================================
+// 7. SPA ROUTES
+// ============================================================
 
 const SPA_ROUTES = [
     '/login',
@@ -126,20 +210,22 @@ const SPA_ROUTES = [
     '/register'
 ];
 
-if (fs.existsSync(frontendBuild)) {
+if (frontendBuild) {
+
     app.use((req, res, next) => {
 
         if (
             req.method === 'GET' &&
             (req.headers.accept || '').includes('text/html')
         ) {
-            const matchesSpa = SPA_ROUTES.some(
-                route =>
-                    req.path === route ||
-                    req.path.startsWith(route + '/')
+
+            const matchesSpa = SPA_ROUTES.some(route =>
+                req.path === route ||
+                req.path.startsWith(route + '/')
             );
 
             if (matchesSpa) {
+
                 return res.sendFile(
                     path.join(frontendBuild, 'index.html')
                 );
@@ -150,49 +236,78 @@ if (fs.existsSync(frontendBuild)) {
     });
 }
 
-// ===================================================================
-// HEALTH CHECK
-// ===================================================================
+// ============================================================
+// 8. UPTIMEROBOT HEALTH CHECK
+// ============================================================
 
-app.get('/api/health', (req, res) => {
-    res.status(200).json({
-        success: true,
-        status: 'ok',
-        message: 'Server is online',
-        syncVersion: 'v4.1',
-        aiLessonNotes: true
-    });
+// UptimeRobot should monitor:
+//
+// https://YOUR-DOMAIN.com/api/health
+//
+// HTTP 200 = API and database are working.
+// HTTP 503 = Database health check failed.
+//
+// This endpoint checks the actual PostgreSQL connection,
+// not just whether Express is running.
+
+app.get('/api/health', async (req, res) => {
+
+    try {
+
+        // Verify that PostgreSQL is responding.
+        await prisma.$queryRaw`SELECT 1`;
+
+        return res.status(200).json({
+
+            success: true,
+
+            status: 'ok',
+
+            message: 'School Management Server is online',
+
+            server: 'running',
+
+            database: 'connected',
+
+            syncVersion: 'v4.1',
+
+            aiLessonNotes: true,
+
+            uptime: Math.floor(process.uptime()),
+
+            timestamp: new Date().toISOString()
+
+        });
+
+    } catch (error) {
+
+        console.error(
+            'Health Check Database Error:',
+            error.message
+        );
+
+        return res.status(503).json({
+
+            success: false,
+
+            status: 'error',
+
+            message: 'Database connection failed',
+
+            server: 'running',
+
+            database: 'disconnected',
+
+            timestamp: new Date().toISOString()
+
+        });
+
+    }
 });
 
-// ===================================================================
-// SECURE STATIC FILE SERVING FOR UPLOADS
-// ===================================================================
-
-app.use('/uploads', authenticateToken, (req, res) => {
-
-    const filePath = path.join(
-        __dirname,
-        'uploads',
-        req.path
-    );
-
-    res.sendFile(filePath, (err) => {
-
-        if (err) {
-            console.error('File send error:', err);
-
-            res.status(404).json({
-                success: false,
-                message: 'File not found'
-            });
-        }
-
-    });
-});
-
-// ===================================================================
-// 3. DATABASE CONNECTION
-// ===================================================================
+// ============================================================
+// 9. DATABASE CONNECTION
+// ============================================================
 
 async function connectDB() {
 
@@ -200,199 +315,24 @@ async function connectDB() {
 
         await prisma.$connect();
 
-        console.log('✅ PostgreSQL Database connected successfully!');
+        console.log(
+            'PostgreSQL Database connected successfully!'
+        );
 
     } catch (err) {
 
-        console.error('❌ PostgreSQL Connection Error:', err);
+        console.error(
+            'PostgreSQL Connection Error:',
+            err
+        );
 
-        process.exit(1);
+        throw err;
     }
 }
 
-// ===================================================================
-// 4. IMPORT ROUTES
-// ===================================================================
-
-const authRoutes = require('./routes/authRoutes');
-const superAdminRoutes = require('./routes/superAdminRoutes');
-const dashboardRoutes = require('./routes/dashboardRoutes');
-const teacherRoutes = require('./routes/teacherRoutes');
-const subjectRoutes = require('./routes/subjectRoutes');
-const classRoutes = require('./routes/classRoutes');
-const studentRoutes = require('./routes/studentRoutes');
-const studentFeesRoutes = require('./routes/studentFeesRoutes');
-const studentTestRoutes = require('./routes/studentTestRoutes');
-const testRoutes = require('./routes/testRoutes');
-const testResultRoutes = require('./routes/testResultRoutes');
-const questionSetRoutes = require('./routes/questionSetRoutes');
-const studentSubmissionRoutes = require('./routes/studentSubmissionRoutes');
-const questionUploadRoutes = require('./routes/questionUploadRoutes');
-const classTeacherCommentRoutes = require('./routes/classTeacherCommentRoutes');
-const teacherAssignmentRoutes = require('./routes/teacherAssignmentRoutes');
-const principalCommentRoutes = require('./routes/principalCommentRoutes');
-const teacherCommentRoutes = require('./routes/teacherCommentRoutes');
-const sessionRoutes = require('./routes/sessionRoutes');
-const termRoutes = require('./routes/termRoutes');
-const gradingSystemRoutes = require('./routes/gradingSystemRoutes');
-const continuousAssessmentRoutes = require('./routes/continuousAssessmentRoutes');
-const adminUtilityRoutes = require('./routes/adminUtilityRoutes');
-const adminCaRoutes = require('./routes/adminCaRoutes');
-const analyticsRoutes = require('./routes/analyticsRoutes');
-const diagnosticRoutes = require('./routes/diagnosticRoutes');
-const attendanceRoutes = require('./routes/attendanceRoutes');
-const reportCardRoutes = require('./routes/reportCardRoutes');
-const publicRoutes = require('./routes/publicRoutes');
-const studentResultRoutes = require('./routes/studentResultRoutes');
-const adminStudentBlockRoutes = require('./routes/adminStudentBlockRoutes');
-const siteInfoRoutes = require('./routes/siteInformationRoutes');
-const resultScheduleRoutes = require('./routes/resultScheduleRoutes');
-const broadsheetRoutes = require('./routes/broadsheetRoutes');
-const adminCaManagementRoutes = require('./routes/adminCaManagementRoutes');
-const adminScoresRoutes = require('./routes/adminScoresRoutes');
-const scoreManagementRoutes = require('./routes/scoreManagementRoutes');
-const eNoteRoutes = require('./routes/eNoteRoutes');
-
-// ===================================================================
-// AI LESSON NOTE ROUTES - GROQ
-// ===================================================================
-
-const aiLessonNoteRoutes = require('./routes/aiLessonNoteRoutes');
-
-// ===================================================================
-// SYNC ROUTES
-// ===================================================================
-
-const syncRoutes = require('./routes/syncRoutes');
-
-// ===================================================================
-// 5. MOUNT ROUTES
-// ===================================================================
-
-app.use('/login', authRoutes);
-app.use('/superadmin', superAdminRoutes);
-
-app.use(express.static('public'));
-
-app.use('/dashboard', dashboardRoutes);
-app.use('/teachers', teacherRoutes);
-app.use('/subjects', subjectRoutes);
-app.use('/classes', classRoutes);
-
-app.use('/students', studentRoutes);
-app.use('/students', studentFeesRoutes);
-app.use('/student', studentTestRoutes);
-
-app.use('/tests', testRoutes);
-app.use('/test-results', testResultRoutes);
-
-app.use('/question-sets', questionUploadRoutes);
-app.use('/question-sets', questionSetRoutes);
-
-app.use('/student-submissions', studentSubmissionRoutes);
-
-app.use('/class-teacher-comments', classTeacherCommentRoutes);
-app.use('/teacher-assignments', teacherAssignmentRoutes);
-app.use('/principal-comments', principalCommentRoutes);
-app.use('/teacher-comments', teacherCommentRoutes);
-
-app.use('/sessions', sessionRoutes);
-app.use('/terms', termRoutes);
-app.use('/grading-systems', gradingSystemRoutes);
-app.use('/continuous-assessments', continuousAssessmentRoutes);
-
-app.use('/admin/ca', adminCaRoutes);
-app.use('/attendance', attendanceRoutes);
-app.use('/report-cards', reportCardRoutes);
-
-app.use('/admin', adminUtilityRoutes);
-app.use('/api', analyticsRoutes);
-
-app.use('/public', publicRoutes);
-app.use('/result-schedules', resultScheduleRoutes);
-
-// ===================================================================
-// EXISTING E-NOTES ROUTES
-// ===================================================================
-
-app.use('/e-notes', eNoteRoutes);
-
-// ===================================================================
-// NEW AI LESSON NOTE ROUTES
-// POST /api/ai/lesson-notes/generate
-// GET  /api/ai/lesson-notes
-// ===================================================================
-
-app.use('/api/ai', aiLessonNoteRoutes);
-
-// ===================================================================
-// SYNC ROUTES
-// ===================================================================
-
-app.use('/sync', syncRoutes);
-
-// ===================================================================
-// ROOT MOUNTED ROUTES
-// These must remain LAST among specific routes
-// ===================================================================
-
-app.use('/', diagnosticRoutes);
-app.use('/', studentResultRoutes);
-app.use('/site-information', siteInfoRoutes);
-app.use('/', adminStudentBlockRoutes);
-app.use('/', broadsheetRoutes);
-app.use('/', adminCaManagementRoutes);
-app.use('/', adminScoresRoutes);
-app.use('/', scoreManagementRoutes);
-
-// ===================================================================
-// SPA FALLBACK
-// ===================================================================
-
-if (fs.existsSync(frontendBuild)) {
-
-    app.use((req, res, next) => {
-
-        if (
-            req.method === 'GET' &&
-            (req.headers.accept || '').includes('text/html')
-        ) {
-            return res.sendFile(
-                path.join(frontendBuild, 'index.html')
-            );
-        }
-
-        next();
-    });
-}
-
-// ===================================================================
-// 6. GLOBAL ERROR HANDLER
-// ===================================================================
-
-app.use((req, res, next) => {
-
-    res.status(404).json({
-        success: false,
-        message: 'Route not found'
-    });
-
-});
-
-app.use((err, req, res, next) => {
-
-    console.error('Global Error:', err.stack);
-
-    res.status(err.status || 500).json({
-        success: false,
-        message: err.message || 'Internal Server Error'
-    });
-
-});
-
-// ===================================================================
-// 7. AUTOMATIC SUPERADMIN INITIALIZATION
-// ===================================================================
+// ============================================================
+// 10. AUTOMATIC SUPERADMIN INITIALIZATION
+// ============================================================
 
 const initializeSuperAdmin = async () => {
 
@@ -411,7 +351,9 @@ const initializeSuperAdmin = async () => {
 
         const superAdminExists =
             await prisma.superAdmin.findUnique({
+
                 where: { username }
+
             });
 
         if (!superAdminExists) {
@@ -422,88 +364,651 @@ const initializeSuperAdmin = async () => {
                 await bcrypt.hash(password, salt);
 
             await prisma.superAdmin.create({
+
                 data: {
+
                     username,
+
                     email,
+
                     password: hashedPassword
+
                 }
+
             });
 
             console.log(
-                '✅ Default SuperAdmin created successfully!'
+                'Default SuperAdmin created successfully!'
             );
+
+        } else {
+
+            console.log(
+                'SuperAdmin already exists.'
+            );
+
         }
 
     } catch (error) {
 
         console.error(
-            '❌ Error initializing SuperAdmin:',
+            'Error initializing SuperAdmin:',
             error.message
         );
 
+        throw error;
     }
+
 };
 
-// ===================================================================
-// 8. START SERVER
-// ===================================================================
+// ============================================================
+// 11. VERCEL DATABASE INITIALIZATION
+// ============================================================
 
-const PORT = process.env.PORT || 5000;
+async function ensureDatabaseInitialized() {
 
-connectDB().then(async () => {
+    if (!databaseInitializationPromise) {
 
-    await initializeSuperAdmin();
+        databaseInitializationPromise = (async () => {
 
-    try {
+            try {
 
-        app.listen(PORT, () => {
+                await connectDB();
 
-            console.log(
-                `🚀 Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`
-            );
+                await initializeSuperAdmin();
 
-            console.log(
-                `🌐 Allowed CORS Origins: ${allowedOrigins.join(', ')}`
-            );
+                console.log(
+                    'Vercel database initialization completed.'
+                );
 
-            console.log(
-                '🤖 Groq AI Lesson Note routes registered at /api/ai'
-            );
+            } catch (error) {
 
-        });
+                databaseInitializationPromise = null;
 
-    } catch (err) {
+                throw error;
+            }
 
-        console.error(
-            `❌ Failed to start server on port ${PORT}:`,
-            err.message
-        );
-
+        })();
     }
 
-}).catch(err => {
+    return databaseInitializationPromise;
+}
 
-    console.error(
-        '❌ Failed to connect to database or start server:',
-        err
+// ============================================================
+// 12. VERCEL DATABASE INITIALIZATION MIDDLEWARE
+// ============================================================
+
+if (isServerless) {
+
+    app.use(async (req, res, next) => {
+
+        try {
+
+            await ensureDatabaseInitialized();
+
+            next();
+
+        } catch (error) {
+
+            console.error(
+                'Vercel database initialization error:',
+                error
+            );
+
+            if (!res.headersSent) {
+
+                res.status(503).json({
+
+                    success: false,
+
+                    message: 'Database connection or initialization failed.',
+
+                    error: process.env.NODE_ENV === 'production'
+                        ? 'Service temporarily unavailable'
+                        : error.message
+
+                });
+            }
+        }
+
+    });
+
+}
+
+// ============================================================
+// 13. SECURE STATIC FILE SERVING FOR UPLOADS
+// ============================================================
+
+const uploadsDir = firstExisting([
+    path.join(__dirname, 'uploads'),
+    path.join(__dirname, '..', 'uploads'),
+    path.join(__dirname, '..', '..', 'uploads')
+]) || path.join(__dirname, 'uploads');
+
+app.use('/uploads', authenticateToken, (req, res) => {
+
+    const resolvedRoot = path.resolve(uploadsDir);
+
+    const filePath = path.resolve(
+        uploadsDir,
+        '.' + path.sep + req.path
     );
 
+    if (
+        filePath !== resolvedRoot &&
+        !filePath.startsWith(resolvedRoot + path.sep)
+    ) {
+
+        return res.status(403).json({
+
+            success: false,
+
+            message: 'Forbidden'
+
+        });
+    }
+
+    res.sendFile(filePath, (err) => {
+
+        if (err) {
+
+            console.error('File send error:', err);
+
+            if (!res.headersSent) {
+
+                res.status(404).json({
+
+                    success: false,
+
+                    message: 'File not found'
+
+                });
+            }
+        }
+    });
 });
 
-// ===================================================================
-// PROCESS ERROR HANDLERS
-// ===================================================================
+// ============================================================
+// 14. IMPORT ROUTES
+// ============================================================
 
-process.on('exit', (code) => {
-    console.log(`\n⚠️ Process is exiting with code: ${code}`);
+const authRoutes = require('./routes/authRoutes');
+
+const superAdminRoutes = require('./routes/superAdminRoutes');
+
+const dashboardRoutes = require('./routes/dashboardRoutes');
+
+const teacherRoutes = require('./routes/teacherRoutes');
+
+const subjectRoutes = require('./routes/subjectRoutes');
+
+const classRoutes = require('./routes/classRoutes');
+
+const studentRoutes = require('./routes/studentRoutes');
+
+const studentFeesRoutes = require('./routes/studentFeesRoutes');
+
+const studentTestRoutes = require('./routes/studentTestRoutes');
+
+const testRoutes = require('./routes/testRoutes');
+
+const testResultRoutes = require('./routes/testResultRoutes');
+
+const questionSetRoutes = require('./routes/questionSetRoutes');
+
+const studentSubmissionRoutes = require('./routes/studentSubmissionRoutes');
+
+const questionUploadRoutes = require('./routes/questionUploadRoutes');
+
+const classTeacherCommentRoutes = require('./routes/classTeacherCommentRoutes');
+
+const teacherAssignmentRoutes = require('./routes/teacherAssignmentRoutes');
+
+const principalCommentRoutes = require('./routes/principalCommentRoutes');
+
+const teacherCommentRoutes = require('./routes/teacherCommentRoutes');
+
+const sessionRoutes = require('./routes/sessionRoutes');
+
+const termRoutes = require('./routes/termRoutes');
+
+const gradingSystemRoutes = require('./routes/gradingSystemRoutes');
+
+const continuousAssessmentRoutes = require('./routes/continuousAssessmentRoutes');
+
+const adminUtilityRoutes = require('./routes/adminUtilityRoutes');
+
+const adminCaRoutes = require('./routes/adminCaRoutes');
+
+const analyticsRoutes = require('./routes/analyticsRoutes');
+
+const diagnosticRoutes = require('./routes/diagnosticRoutes');
+
+const attendanceRoutes = require('./routes/attendanceRoutes');
+
+const reportCardRoutes = require('./routes/reportCardRoutes');
+
+const publicRoutes = require('./routes/publicRoutes');
+
+const studentResultRoutes = require('./routes/studentResultRoutes');
+
+const adminStudentBlockRoutes = require('./routes/adminStudentBlockRoutes');
+
+const siteInfoRoutes = require('./routes/siteInformationRoutes');
+
+const resultScheduleRoutes = require('./routes/resultScheduleRoutes');
+
+const broadsheetRoutes = require('./routes/broadsheetRoutes');
+
+const adminCaManagementRoutes = require('./routes/adminCaManagementRoutes');
+
+const adminScoresRoutes = require('./routes/adminScoresRoutes');
+
+const scoreManagementRoutes = require('./routes/scoreManagementRoutes');
+
+const eNoteRoutes = require('./routes/eNoteRoutes');
+
+// ============================================================
+// RESULT PIN ROUTES
+// ============================================================
+
+const resultPinRoutes = require('./routes/resultPinRoutes');
+
+// ============================================================
+// SCHOOL BILLS MANAGEMENT ROUTES
+// ============================================================
+
+const billRoutes = require('./routes/bills');
+
+// ============================================================
+// WHATSAPP SCHOOL BILL ENQUIRY ROUTES
+// ============================================================
+
+const whatsappBillRoutes = require('./routes/whatsappBillRoutes');
+
+// ============================================================
+// WHATSAPP STUDENT RESULT PIN ENQUIRY ROUTES
+// ============================================================
+
+const whatsappResultPinRoutes = require('./routes/whatsappResultPinRoutes');
+
+// ============================================================
+// ADMIN BILLS PAGE PASSWORD ACCESS ROUTES
+// ============================================================
+
+const billsAccessRoutes = require('./routes/billsAccess.routes');
+
+// ============================================================
+// TEACHER CA PUSH ROUTES
+// ============================================================
+
+const teacherCaPushRoutes = require('./routes/teacherCaPushRoutes');
+
+// ============================================================
+// 15. AI LESSON NOTE ROUTES - GROQ
+// ============================================================
+
+const aiLessonNoteRoutes = require('./routes/aiLessonNoteRoutes');
+
+// ============================================================
+// 16. SYNCHRONIZATION ROUTES
+// ============================================================
+
+const syncRoutes = require('./routes/syncRoutes');
+
+// ============================================================
+// 17. MOUNT ROUTES
+// ============================================================
+
+app.get('/', (req, res) => {
+
+    res.json({
+
+        success: true,
+
+        message: 'School Management API is running...'
+
+    });
 });
 
-process.on('uncaughtException', (err) => {
-    console.error('❌ UNCAUGHT EXCEPTION:', err);
+// Authentication
+app.use('/login', authRoutes);
+
+// SuperAdmin
+app.use('/superadmin', superAdminRoutes);
+
+// Dashboard
+app.use('/dashboard', dashboardRoutes);
+
+// Teachers
+app.use('/teachers', teacherRoutes);
+
+// Subjects
+app.use('/subjects', subjectRoutes);
+
+// Classes
+app.use('/classes', classRoutes);
+
+// Students
+app.use('/students', studentRoutes);
+
+app.use('/students', studentFeesRoutes);
+
+app.use('/student', studentTestRoutes);
+
+// Tests
+app.use('/tests', testRoutes);
+
+app.use('/test-results', testResultRoutes);
+
+// Question sets
+app.use('/question-sets', questionUploadRoutes);
+
+app.use('/question-sets', questionSetRoutes);
+
+// Student submissions
+app.use('/student-submissions', studentSubmissionRoutes);
+
+// Comments and assignments
+app.use('/class-teacher-comments', classTeacherCommentRoutes);
+
+app.use('/teacher-assignments', teacherAssignmentRoutes);
+
+app.use('/principal-comments', principalCommentRoutes);
+
+app.use('/teacher-comments', teacherCommentRoutes);
+
+// Academic sessions
+app.use('/sessions', sessionRoutes);
+
+app.use('/terms', termRoutes);
+
+app.use('/grading-systems', gradingSystemRoutes);
+
+app.use('/continuous-assessments', continuousAssessmentRoutes);
+
+// ============================================================
+// 18. SPECIFIC ADMIN ROUTES
+// ============================================================
+
+app.use('/admin/ca', adminCaRoutes);
+
+app.use('/admin/result-pins', resultPinRoutes);
+
+// ============================================================
+// TEACHER CA PUSH ROUTES
+// ============================================================
+
+app.use('/api/teacher-ca', teacherCaPushRoutes);
+
+// ============================================================
+// ADMIN BILLS PAGE PASSWORD ACCESS
+// ============================================================
+
+app.use('/api/bills-access', billsAccessRoutes);
+
+// ============================================================
+// SCHOOL BILLS MANAGEMENT
+// ============================================================
+
+app.use('/bills', billRoutes);
+
+app.use('/bills-access', billsAccessRoutes);
+
+// ============================================================
+// AFOOBOT WHATSAPP SCHOOL BILL ENQUIRY
+// ============================================================
+
+// POST /api/whatsapp-bill/student-enquiry
+// Dedicated route for secure AFOOBOT-to-ABACK communication.
+
+app.use('/api/whatsapp-bill', whatsappBillRoutes);
+
+// ============================================================
+// AFOOBOT WHATSAPP STUDENT RESULT PIN ENQUIRY
+// ============================================================
+
+// POST /api/whatsapp-result-pin/student-enquiry
+// Students can retrieve their own assigned result PINs
+// using school code, admission number and first name.
+// Protected by the dedicated WhatsApp bot authentication middleware.
+
+app.use('/api/whatsapp-result-pin', whatsappResultPinRoutes);
+
+// Attendance
+app.use('/attendance', attendanceRoutes);
+
+// Report cards
+app.use('/report-cards', reportCardRoutes);
+
+// Analytics
+app.use('/api', analyticsRoutes);
+
+// Public routes
+app.use('/public', publicRoutes);
+
+// Result schedules
+app.use('/result-schedules', resultScheduleRoutes);
+
+// E-Notes
+app.use('/e-notes', eNoteRoutes);
+
+// AI Lesson Notes
+app.use('/api/ai', aiLessonNoteRoutes);
+
+// Synchronization
+app.use('/sync', syncRoutes);
+
+// Generic Admin routes
+app.use('/admin', adminUtilityRoutes);
+
+// ============================================================
+// 19. ROOT-MOUNTED ROUTES
+// ============================================================
+
+app.use('/', diagnosticRoutes);
+
+app.use('/', studentResultRoutes);
+
+app.use('/site-information', siteInfoRoutes);
+
+app.use('/', adminStudentBlockRoutes);
+
+app.use('/', broadsheetRoutes);
+
+app.use('/', adminCaManagementRoutes);
+
+app.use('/', adminScoresRoutes);
+
+app.use('/', scoreManagementRoutes);
+
+// ============================================================
+// 20. SPA FALLBACK
+// ============================================================
+
+if (frontendBuild) {
+
+    app.use((req, res, next) => {
+
+        if (
+            req.method === 'GET' &&
+            (req.headers.accept || '').includes('text/html')
+        ) {
+
+            return res.sendFile(
+                path.join(frontendBuild, 'index.html')
+            );
+        }
+
+        next();
+    });
+}
+
+// ============================================================
+// 21. GLOBAL 404 HANDLER
+// ============================================================
+
+app.use((req, res, next) => {
+
+    res.status(404).json({
+
+        success: false,
+
+        message: 'Route not found'
+
+    });
+
 });
 
-process.on('unhandledRejection', (reason) => {
-    console.error('❌ UNHANDLED REJECTION:', reason);
+// ============================================================
+// 22. GLOBAL ERROR HANDLER
+// ============================================================
+
+app.use((err, req, res, next) => {
+
+    console.error(
+        'Global Error:',
+        err.stack || err
+    );
+
+    if (res.headersSent) {
+        return next(err);
+    }
+
+    res.status(err.status || 500).json({
+
+        success: false,
+
+        message: err.message || 'Internal Server Error'
+
+    });
+
 });
 
-setInterval(() => {}, 1000);
+// ============================================================
+// 23. START SERVER LOCALLY / EXPORT FOR VERCEL
+// ============================================================
+
+if (!isServerless) {
+
+    const PORT = process.env.PORT || 5000;
+
+    connectDB().then(async () => {
+
+        await initializeSuperAdmin();
+
+        try {
+
+            app.listen(PORT, () => {
+
+                console.log(
+                    `Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`
+                );
+
+                console.log(
+                    `Allowed CORS Origins: ${allowedOrigins.join(', ')}`
+                );
+
+                console.log(
+                    'Groq AI Lesson Note routes registered at /api/ai'
+                );
+
+                console.log(
+                    'Synchronization routes registered at /sync'
+                );
+
+                console.log(
+                    'School Bills routes registered at /bills'
+                );
+
+                console.log(
+                    'WhatsApp Bill enquiry route registered at /api/whatsapp-bill'
+                );
+
+                console.log(
+                    'WhatsApp Result PIN enquiry route registered at /api/whatsapp-result-pin'
+                );
+
+                console.log(
+                    'Admin Bills Access routes registered at /api/bills-access'
+                );
+
+                console.log(
+                    'Teacher CA Push route registered at /api/teacher-ca'
+                );
+
+                console.log(
+                    'React frontend:',
+                    frontendBuild || 'Not found'
+                );
+
+                console.log(
+                    'Upload directory:',
+                    uploadsDir
+                );
+
+            });
+
+        } catch (err) {
+
+            console.error(
+                `Failed to start server on port ${PORT}:`,
+                err.message
+            );
+
+        }
+
+    }).catch(err => {
+
+        console.error(
+            'Failed to connect to database or start server:',
+            err
+        );
+
+        process.exitCode = 1;
+
+    });
+
+    process.on('exit', (code) => {
+
+        console.log(
+            `\nProcess is exiting with code: ${code}`
+        );
+
+    });
+
+    process.on('uncaughtException', (err) => {
+
+        console.error(
+            'UNCAUGHT EXCEPTION:',
+            err
+        );
+
+        process.exit(1);
+
+    });
+
+    process.on('unhandledRejection', (reason) => {
+
+        console.error(
+            'UNHANDLED REJECTION:',
+            reason
+        );
+
+    });
+
+    setInterval(() => {}, 1000);
+
+} else {
+
+    console.log(
+        'Serverless (Vercel) mode - app exported; Prisma connects lazily.'
+    );
+
+}
+
+// ============================================================
+// 24. EXPORT EXPRESS APPLICATION
+// ============================================================
+
+module.exports = app;
