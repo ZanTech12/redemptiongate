@@ -74,7 +74,7 @@ const allowedOrigins = process.env.CLIENT_URLS
 
         'https://datforte.bimtechsolutions.com.ng',
         'https://datforteschools.com.ng',
-        'https://www.datforteschools.com.ng'
+        'https://redemptiongateapp.vercel.app'
     ];
 
 const corsOptions = {
