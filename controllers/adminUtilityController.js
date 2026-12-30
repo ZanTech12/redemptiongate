@@ -141,20 +141,29 @@ exports.extendAllTests = async (req, res) => {
 // ===================================================================
 // BULK OBJECTIVE QUESTION CONVERTER - GROQ AI
 // ===================================================================
+// POST /admin/convert-questions
+//
 // FEATURES:
-// 1. Maximum 50 questions per conversion.
-// 2. Supports A-D and A-E objective questions.
-// 3. Supports numbered and parenthesized question formats.
-// 4. Mathematics questions use KaTeX-compatible LaTeX.
-// 5. Automatically identifies or solves correct answers.
-// 6. Removes theory and incomplete objective questions.
-// 7. Validates options and correct answer indexes.
-// 8. Generates difficulty and explanations.
-// 9. Preserves Unicode, phonetics, symbols and currency.
-// 10. Returns clean, validated JSON.
+// 1. Maximum 50 objective questions per conversion.
+// 2. Supports A-D and A-E options.
+// 3. Supports different option formats:
+//    A. Option
+//    A) Option
+//    (A) Option
+//    A: Option
+//    **A.** Option
+// 4. Supports options on the same line or separate lines.
+// 5. Ignores examination headings and metadata.
+// 6. Extracts and uses supplied answer keys.
+// 7. Solves questions with missing answer keys.
+// 8. Mathematics-specific KaTeX-compatible LaTeX.
+// 9. Preserves Unicode, phonetics and scientific symbols.
+// 10. Rejects theory and incomplete objective questions.
+// 11. Validates all returned questions and answers.
+// 12. Processes questions in batches of 10.
+// 13. Returns clean JSON compatible with existing question data.
 // ===================================================================
 
-// POST /admin/convert-questions
 exports.convertQuestions = async (req, res) => {
     try {
         // ==========================================================
@@ -169,7 +178,11 @@ exports.convertQuestions = async (req, res) => {
 
         const { rawText, subject, subjectName } = req.body;
 
-        if (!rawText || typeof rawText !== 'string' || !rawText.trim()) {
+        if (
+            !rawText ||
+            typeof rawText !== 'string' ||
+            !rawText.trim()
+        ) {
             return res.status(400).json({
                 success: false,
                 message: 'Raw text is required.'
@@ -186,12 +199,11 @@ exports.convertQuestions = async (req, res) => {
             subjectName || subject || ''
         ).trim();
 
-        const isMathematics = /^(mathematics|maths|math)$/i.test(
-            selectedSubject
-        );
+        const isMathematics =
+            /^(mathematics|maths|math)$/i.test(selectedSubject);
 
         // ==========================================================
-        // 3. LOAD GROQ
+        // 3. INITIALIZE GROQ
         // ==========================================================
         const OpenAI = require('openai');
 
@@ -201,131 +213,186 @@ exports.convertQuestions = async (req, res) => {
         });
 
         // ==========================================================
-        // 4. PRE-PROCESS INPUT
+        // 4. NORMALIZE INPUT
         // ==========================================================
-        const normalizedText = rawText
+        let normalizedText = rawText
             .replace(/\r\n/g, '\n')
+            .replace(/\r/g, '\n')
             .replace(/\[cite:\s*[\d,\s]+\]/gi, '')
             .replace(/^\s*-{3,}\s*$/gm, '')
-            .replace(/^(\s*)\*+\s*((?:\(\d+\)|\d+[.)]))\s*\*+\s*/gm, '$1$2 ')
-            .replace(/[ \t]+/g, ' ')
             .trim();
 
         // ==========================================================
-        // 5. IDENTIFY QUESTION BLOCKS
+        // 5. EXTRACT ANSWER KEY
+        // ==========================================================
+        // Supports:
+        // ANSWER KEY
+        // ANSWERS:
+        // CORRECT ANSWERS
+        //
+        // Entries:
+        // 1. B
+        // 2) C
+        // (3) A
+        // 4: D
+        // 5 - E
+
+        const answerKey = {};
+
+        const answerKeyHeading = normalizedText.match(
+            /^\s*(?:ANSWER\s*KEY|ANSWERS|CORRECT\s*ANSWERS|ANSWER\s*SHEET)\s*:?\s*$/im
+        );
+
+        if (answerKeyHeading) {
+            const answerKeyStart = answerKeyHeading.index;
+
+            const answerKeyText = normalizedText.slice(
+                answerKeyStart + answerKeyHeading[0].length
+            );
+
+            const answerPattern =
+                /^\s*(?:\((\d+)\)|(\d+)\s*[.):\-])\s*([A-E])\s*$/gim;
+
+            let match;
+
+            while ((match = answerPattern.exec(answerKeyText)) !== null) {
+                const number = Number(match[1] || match[2]);
+
+                const answer = match[3].toUpperCase();
+
+                if (number > 0) {
+                    answerKey[number] = answer;
+                }
+            }
+
+            // Remove answer key and everything following it.
+            normalizedText = normalizedText
+                .slice(0, answerKeyStart)
+                .trim();
+        }
+
+        // ==========================================================
+        // 6. IDENTIFY NUMBERED QUESTIONS
+        // ==========================================================
         // Supports:
         // 1. Question
         // 1) Question
         // (1) Question
         // **1.** Question
         // **(1)** Question
-        // ==========================================================
+
         const questionPattern =
-            /^\s*(?:\*\*)?\s*(?:\(\d+\)|\d+[.)])\s*(?:\*\*)?\s+/gm;
+            /^\s*(?:\*\*)?\s*(?:\((\d+)\)|(\d+)\s*[.)])\s*(?:\*\*)?\s*(?=\S)/gm;
 
         const questionMatches = [
             ...normalizedText.matchAll(questionPattern)
         ];
 
         if (questionMatches.length === 0) {
-            return res.status(400).json({
+            return res.status(422).json({
                 success: false,
                 message:
-                    'No numbered questions were detected. Please use formats such as 1., 1), or (1).'
+                    'No numbered questions detected. Use formats such as 1., 1), or (1).'
             });
         }
 
         // ==========================================================
-        // 6. ENFORCE MAXIMUM 50 QUESTIONS
+        // 7. EXTRACT QUESTION BLOCKS
         // ==========================================================
-        if (questionMatches.length > MAX_QUESTIONS) {
-            return res.status(400).json({
-                success: false,
-                message: `Maximum of ${MAX_QUESTIONS} questions allowed per conversion.`,
-                detectedQuestions: questionMatches.length,
-                maximumAllowed: MAX_QUESTIONS
-            });
-        }
-
-        const questionBlocks = questionMatches.map((match, index) => {
+        const detectedBlocks = questionMatches.map((match, index) => {
             const start = match.index;
 
             const end = index + 1 < questionMatches.length
                 ? questionMatches[index + 1].index
                 : normalizedText.length;
 
-            return normalizedText
-                .slice(start, end)
-                .trim();
+            return {
+                number: Number(match[1] || match[2]),
+                text: normalizedText.slice(start, end).trim()
+            };
         });
 
         // ==========================================================
-        // 7. SPLIT INTO SMALLER AI REQUESTS
+        // 8. DETECT DIFFERENT OBJECTIVE OPTION FORMATS
+        // ==========================================================
+        const getOptionLetters = (text) => {
+            const pattern =
+                /(?:^|\s)(?:\*\*)?(?:\(([A-E])\)|([A-E])\s*[.):])(?:\*\*)?(?=\s|$)/gim;
+
+            return [...text.matchAll(pattern)].map(match =>
+                (match[1] || match[2]).toUpperCase()
+            );
+        };
+
+        const isValidObjectiveStructure = (block) => {
+            const letters = getOptionLetters(block.text);
+
+            // Four or five options only.
+            if (letters.length !== 4 && letters.length !== 5) {
+                return false;
+            }
+
+            const expected = ['A', 'B', 'C', 'D', 'E'];
+
+            return letters.every(
+                (letter, index) => letter === expected[index]
+            );
+        };
+
+        // Keep only questions with complete objective options.
+        const objectiveBlocks = detectedBlocks.filter(
+            isValidObjectiveStructure
+        );
+
+        if (objectiveBlocks.length === 0) {
+            return res.status(422).json({
+                success: false,
+                message:
+                    'No complete objective questions with options A-D or A-E were detected.',
+                detectedNumberedQuestions: detectedBlocks.length,
+                convertedQuestions: 0
+            });
+        }
+
+        // ==========================================================
+        // 9. ENFORCE MAXIMUM 50 OBJECTIVE QUESTIONS
+        // ==========================================================
+        if (objectiveBlocks.length > MAX_QUESTIONS) {
+            return res.status(400).json({
+                success: false,
+                message:
+                    `Maximum of ${MAX_QUESTIONS} objective questions allowed per conversion.`,
+                detectedQuestions: objectiveBlocks.length,
+                maximumAllowed: MAX_QUESTIONS
+            });
+        }
+
+        // ==========================================================
+        // 10. SPLIT INTO CHUNKS OF 10
         // ==========================================================
         const chunks = [];
 
-        for (let i = 0; i < questionBlocks.length; i += CHUNK_SIZE) {
+        for (
+            let i = 0;
+            i < objectiveBlocks.length;
+            i += CHUNK_SIZE
+        ) {
             chunks.push(
-                questionBlocks.slice(i, i + CHUNK_SIZE).join('\n\n')
+                objectiveBlocks.slice(i, i + CHUNK_SIZE)
             );
         }
 
         // ==========================================================
-        // 8. SYSTEM PROMPT
+        // 11. MATHEMATICS / GENERAL SUBJECT PROMPT
         // ==========================================================
-        const SYSTEM_PROMPT = `
-You are an expert examination question setter, examiner,
-subject specialist and multiple-choice question converter.
+        const mathematicsInstructions = `
+MATHEMATICS AND KATEX REQUIREMENTS:
 
-YOUR TASK:
-Convert the supplied questions into a clean JSON array of
-STANDARD MULTIPLE-CHOICE OBJECTIVE QUESTIONS.
-
-STRICT RULES:
-
-1. OBJECTIVE QUESTIONS ONLY
-- Accept questions with exactly four or five options.
-- The options must correspond to A, B, C, D or A, B, C, D, E.
-- Reject theory questions, essay questions and questions without
-  complete objective options.
-- Never invent missing options.
-- Never return a question with fewer than four options.
-- Never return more than five options.
-
-2. QUESTION FORMATS
-Recognize:
-1. Question
-1) Question
-(1) Question
-(A) Option
-A. Option
-A) Option
-A: Option
-
-Options may appear on separate lines or on the same line.
-
-3. CORRECT ANSWERS
-- Identify an explicitly marked correct answer when provided.
-- Recognize answer indicators such as:
-  Answer: B
-  Correct option: C
-  Ans. A
-  Check marks and other clear answer markings.
-- If no answer is supplied, independently solve the question
-  and select the most accurate answer.
-- Do not select an answer randomly.
-- For Mathematics, calculate and verify the answer.
-- correctAnswer MUST be a zero-based integer.
-  A = 0, B = 1, C = 2, D = 3, E = 4.
-- Ensure the selected answer matches the actual options.
-
-4. MATHEMATICAL CONTENT
-${isMathematics ? `
-THIS IS A MATHEMATICS QUESTION SET.
+This is a Mathematics examination.
 
 - Convert mathematical expressions into valid KaTeX-compatible LaTeX.
 - Use $...$ for inline mathematical expressions.
-- Use $$...$$ for standalone mathematical expressions when necessary.
+- Use $$...$$ for standalone mathematical expressions where necessary.
 - Use \\frac{a}{b} for fractions.
 - Use \\sqrt{x} for square roots.
 - Use x^{2} for powers.
@@ -335,54 +402,191 @@ THIS IS A MATHEMATICS QUESTION SET.
 - Use \\sum for summation.
 - Use \\int for integration.
 - Use \\leq and \\geq for inequalities.
-- Use \\neq for not equal.
+- Use \\neq for inequality.
 - Use \\pm for plus or minus.
-- Use \\sin, \\cos and \\tan for trigonometric functions.
+- Use \\sin, \\cos and \\tan for trigonometric expressions.
 - Use \\log and \\ln for logarithms.
-- Use \\left and \\right where appropriate.
-- Format matrices, simultaneous equations, sets and other
-  mathematical expressions using valid LaTeX.
-- Preserve the original mathematical meaning.
-- Do not wrap ordinary English sentences entirely in LaTeX.
-- Mathematical expressions in both questionText and options
+- Use \\left and \\right where necessary.
+- Format matrices, simultaneous equations, fractions, indices,
+  sets and algebraic expressions correctly.
+- Mathematical expressions in questionText, options and explanation
   must be KaTeX-compatible.
-- Explanations should show the necessary mathematical working
-  using KaTeX-compatible notation.
-- Verify calculations before selecting the correct answer.
-` : `
-- Preserve mathematical notation if it occurs in the questions.
-- Do not unnecessarily convert ordinary text into LaTeX.
-- Preserve mathematical meaning and all symbols.
+- Preserve the original mathematical meaning.
+- Never change a mathematical expression in a way that changes
+  the question or its answer.
+- Independently calculate and verify every correct answer.
+- Show essential mathematical working in explanations.
+- Do not put ordinary English sentences entirely inside LaTeX.
+`;
+
+        const SYSTEM_PROMPT = `
+You are an expert examination question setter, examiner,
+subject specialist and objective question converter.
+
+Your task is to convert examination papers into a clean,
+accurate JSON array of multiple-choice objective questions.
+
+STRICT REQUIREMENTS:
+
+==================================================
+1. OBJECTIVE QUESTIONS ONLY
+==================================================
+
+Accept only questions with exactly four or five options.
+
+Valid formats:
+A. Option
+A) Option
+(A) Option
+A: Option
+**A.** Option
+**(A)** Option
+
+Options can appear on separate lines or on the same line.
+
+Options must be in A, B, C, D order, with E optional.
+
+Reject:
+- Theory questions.
+- Essay questions.
+- Questions without complete options.
+- Questions with fewer than four options.
+- Questions with more than five options.
+- Questions with missing or ambiguous options.
+
+Never invent missing options.
+
+==================================================
+2. IGNORE EXAMINATION METADATA
+==================================================
+
+Ignore all non-question information, including:
+
+- Examination titles.
+- Subject headings.
+- School names.
+- Class information.
+- Examination dates.
+- Time limits.
+- Total-question declarations.
+- Examination instructions.
+- General directions.
+- Teacher names.
+- Candidate information.
+- Page numbers.
+- Decorative headings.
+- Unrelated notes.
+
+Only convert actual objective questions.
+
+==================================================
+3. ANSWER KEY HANDLING
+==================================================
+
+A supplied answer key is the preferred source of correct answers.
+
+Use the answer key supplied with each chunk.
+
+Match answers using the original question numbers.
+
+Example:
+
+Question 1 -> B -> correctAnswer: 1
+Question 2 -> C -> correctAnswer: 2
+Question 3 -> A -> correctAnswer: 0
+
+Remember:
+A = 0
+B = 1
+C = 2
+D = 3
+E = 4
+
+If an answer key entry is missing, solve the question
+independently using your subject knowledge.
+
+Never invent an answer without a reasonable basis.
+
+If an answer key conflicts with an obviously incorrect option,
+carefully verify the question and select the mathematically
+or factually correct option.
+
+Do not include answer-key entries as questions.
+
+==================================================
+4. MATHEMATICAL CONTENT
+==================================================
+
+${isMathematics ? mathematicsInstructions : `
+Preserve all mathematical expressions and symbols.
+
+Where mathematical notation is present, use valid
+KaTeX-compatible LaTeX without changing the meaning.
 `}
 
-5. PRESERVATION
-- Preserve the original meaning of every question.
-- Preserve phonetic notation such as /str/ and /skr/.
-- Preserve currency symbols such as ₦.
-- Preserve scientific symbols and Unicode characters.
-- Do not translate the questions.
-- Remove question numbering from questionText.
-- Remove option labels such as A., B., (A), etc.
-- Remove citation markers such as [cite: 19].
-- Do not include answer labels inside options.
+==================================================
+5. PRESERVE ORIGINAL CONTENT
+==================================================
 
-6. DIFFICULTY
-Assign one of:
+Preserve the original meaning of every question.
+
+Preserve:
+- Unicode characters.
+- Scientific notation.
+- Phonetic notation such as /str/ and /skr/.
+- Currency symbols such as ₦.
+- Mathematical symbols.
+- Chemical formulas.
+- Superscripts and subscripts.
+- Units of measurement.
+- Proper names and technical terminology.
+
+Do not translate questions.
+
+Remove question numbers from questionText.
+
+Remove option labels from the options array.
+
+==================================================
+6. CORRECT ANSWER
+==================================================
+
+Every returned question MUST have a valid correct answer.
+
+correctAnswer must be an integer.
+
+It must be between 0 and options.length - 1.
+
+Verify that the selected answer actually matches the option.
+
+==================================================
+7. DIFFICULTY
+==================================================
+
+Use only:
 easy
 medium
 hard
 
-7. EXPLANATION
-- Provide a short, accurate explanation.
-- Maximum 2-3 sentences.
-- For Mathematics, show the essential calculation.
-- Do not provide misleading explanations.
+==================================================
+8. EXPLANATION
+==================================================
 
-8. OUTPUT FORMAT
+Provide accurate explanations.
+
+Maximum 2-3 concise sentences.
+
+For Mathematics, show the essential calculation.
+
+For other subjects, explain why the answer is correct.
+
+==================================================
+9. OUTPUT FORMAT
+==================================================
 
 Return ONLY a valid JSON array.
 
-Each object MUST have exactly these properties:
+Every object MUST have exactly these five properties:
 
 {
   "questionText": "Question text",
@@ -399,28 +603,36 @@ Each object MUST have exactly these properties:
 
 The options array must contain exactly four or five strings.
 
-Do not return theory questions.
-Do not return incomplete questions.
-Do not return markdown fences.
-Do not return commentary.
-Do not return any text outside the JSON array.
+Never return Markdown fences.
 
-If a question cannot be reliably converted into an objective
-question with a defensible correct answer, exclude it.
+Never return commentary.
+
+Never return headings.
+
+Never return theory questions.
+
+Never return incomplete objective questions.
+
+If a question cannot be reliably answered, exclude it.
+
+The entire response must be valid JSON.
 `;
 
         // ==========================================================
-        // 9. HELPER: CLEAN OPTION LABELS
+        // 12. HELPER: CLEAN OPTION LABELS
         // ==========================================================
         const cleanOption = (option) => {
             return String(option || '')
                 .trim()
-                .replace(/^\s*(?:\([A-E]\)|[A-E][.)])\s*/i, '')
+                .replace(
+                    /^\s*(?:\*\*)?\s*(?:\([A-E]\)|[A-E]\s*[.):])\s*(?:\*\*)?\s*/i,
+                    ''
+                )
                 .trim();
         };
 
         // ==========================================================
-        // 10. HELPER: NORMALIZE CORRECT ANSWER
+        // 13. HELPER: NORMALIZE ANSWER INDEX
         // ==========================================================
         const normalizeAnswer = (answer, optionCount) => {
             if (Number.isInteger(answer)) {
@@ -456,39 +668,75 @@ question with a defensible correct answer, exclude it.
         };
 
         // ==========================================================
-        // 11. PROCESS CHUNKS
+        // 14. PROCESS CHUNKS IN PARALLEL
         // ==========================================================
         const chunkResults = await Promise.all(
             chunks.map(async (chunk, index) => {
                 try {
-                    const response = await groq.chat.completions.create({
-                        model: 'openai/gpt-oss-120b',
+                    // Extract only answer-key entries for this chunk.
+                    const chunkAnswerKey = {};
 
-                        messages: [
-                            {
-                                role: 'system',
-                                content: SYSTEM_PROMPT
-                            },
-                            {
-                                role: 'user',
-                                content:
-                                    `Convert these examination questions.
+                    for (const block of chunk) {
+                        if (answerKey[block.number]) {
+                            chunkAnswerKey[block.number] =
+                                answerKey[block.number];
+                        }
+                    }
 
-Only return complete objective questions with four or five
-options and a verified correct answer.
+                    const sourceText = chunk
+                        .map(block => block.text)
+                        .join('\n\n');
 
-Mathematics formatting must be KaTeX-compatible.
+                    const response =
+                        await groq.chat.completions.create({
+                            model: 'openai/gpt-oss-120b',
+
+                            messages: [
+                                {
+                                    role: 'system',
+                                    content: SYSTEM_PROMPT
+                                },
+                                {
+                                    role: 'user',
+                                    content: `
+Convert the following examination questions into the
+specified objective JSON format.
+
+SUBJECT:
+${selectedSubject || 'General'}
+
+MATHEMATICS MODE:
+${isMathematics ? 'ENABLED' : 'DISABLED'}
+
+SUPPLIED ANSWER KEY:
+${JSON.stringify(chunkAnswerKey, null, 2)}
+
+IMPORTANT:
+- Only return complete objective questions.
+- Use the supplied answer key where available.
+- Solve questions without supplied answers.
+- Preserve the original question meaning.
+- Keep four or five options per question.
+- Use KaTeX-compatible LaTeX for mathematical expressions.
+- Do not include examination metadata.
+- Do not include answer-key entries as questions.
 
 SOURCE QUESTIONS:
 
-${chunk}`
-                            }
-                        ],
+${sourceText}
 
-                        temperature: 0.1,
-                        max_tokens: 7000
-                    });
+Return only the JSON array.
+`
+                                }
+                            ],
 
+                            temperature: 0.1,
+                            max_tokens: 7000
+                        });
+
+                    // ==================================================
+                    // 15. EXTRACT AI RESPONSE
+                    // ==================================================
                     let aiText =
                         response.choices?.[0]?.message?.content || '';
 
@@ -497,12 +745,17 @@ ${chunk}`
                         .replace(/```/g, '')
                         .trim();
 
-                    // Extract JSON array if extra text is returned.
                     const firstBracket = aiText.indexOf('[');
                     const lastBracket = aiText.lastIndexOf(']');
 
-                    if (firstBracket === -1 || lastBracket === -1) {
-                        throw new Error('AI did not return a JSON array.');
+                    if (
+                        firstBracket === -1 ||
+                        lastBracket === -1 ||
+                        lastBracket < firstBracket
+                    ) {
+                        throw new Error(
+                            'AI did not return a valid JSON array.'
+                        );
                     }
 
                     aiText = aiText.substring(
@@ -512,7 +765,7 @@ ${chunk}`
 
                     const parsed = JSON.parse(aiText);
 
-                    let questions = Array.isArray(parsed)
+                    const questions = Array.isArray(parsed)
                         ? parsed
                         : Array.isArray(parsed.questions)
                             ? parsed.questions
@@ -521,7 +774,7 @@ ${chunk}`
                                 : [];
 
                     // ==================================================
-                    // 12. VALIDATE EVERY OBJECTIVE QUESTION
+                    // 16. VALIDATE RETURNED QUESTIONS
                     // ==================================================
                     const validQuestions = [];
 
@@ -537,11 +790,16 @@ ${chunk}`
                         const questionText =
                             question.questionText.trim();
 
+                        if (!questionText) {
+                            continue;
+                        }
+
+                        // Clean all option labels.
                         const options = question.options
                             .map(cleanOption)
                             .filter(Boolean);
 
-                        // Only four or five options allowed.
+                        // Exactly four or five options.
                         if (
                             options.length !== 4 &&
                             options.length !== 5
@@ -549,7 +807,7 @@ ${chunk}`
                             continue;
                         }
 
-                        // Prevent duplicated options.
+                        // Reject duplicate options.
                         const uniqueOptions = new Set(
                             options.map(option =>
                                 option.toLowerCase()
@@ -560,11 +818,7 @@ ${chunk}`
                             continue;
                         }
 
-                        if (!questionText) {
-                            continue;
-                        }
-
-                        // Correct answer must be valid.
+                        // Validate correct answer.
                         const correctAnswer = normalizeAnswer(
                             question.correctAnswer,
                             options.length
@@ -574,16 +828,20 @@ ${chunk}`
                             continue;
                         }
 
+                        // Validate difficulty.
+                        const suppliedDifficulty = String(
+                            question.difficulty || ''
+                        ).toLowerCase();
+
                         const difficulty = [
                             'easy',
                             'medium',
                             'hard'
-                        ].includes(
-                            String(question.difficulty).toLowerCase()
-                        )
-                            ? String(question.difficulty).toLowerCase()
+                        ].includes(suppliedDifficulty)
+                            ? suppliedDifficulty
                             : 'medium';
 
+                        // Validate explanation.
                         const explanation =
                             typeof question.explanation === 'string'
                                 ? question.explanation.trim()
@@ -599,9 +857,10 @@ ${chunk}`
                     }
 
                     console.log(
-                        `[Question Converter] Chunk ${index + 1}:`,
+                        `[Question Converter] Chunk ${index + 1}`,
                         {
-                            received: questions.length,
+                            sourceQuestions: chunk.length,
+                            aiReturned: questions.length,
                             accepted: validQuestions.length,
                             rejected:
                                 questions.length - validQuestions.length
@@ -622,7 +881,7 @@ ${chunk}`
         );
 
         // ==========================================================
-        // 13. COMBINE RESULTS
+        // 17. COMBINE ALL CHUNKS
         // ==========================================================
         const allQuestions = chunkResults.flat();
 
@@ -630,38 +889,47 @@ ${chunk}`
             return res.status(422).json({
                 success: false,
                 message:
-                    'No valid objective questions were converted. Ensure that your questions have four or five options (A-D or A-E) and can be answered correctly.',
-                detectedQuestions: questionBlocks.length,
-                convertedQuestions: 0
+                    'No valid objective questions could be converted. Check that your questions have complete A-D or A-E options.',
+                detectedQuestions: objectiveBlocks.length,
+                convertedQuestions: 0,
+                rejectedQuestions: objectiveBlocks.length
             });
         }
 
         // ==========================================================
-        // 14. FINAL RESPONSE
+        // 18. FINAL RESPONSE
         // ==========================================================
-        console.log('[Question Converter] Conversion completed:', {
+        console.log('[Question Converter] Completed:', {
             subject: selectedSubject || 'Not specified',
             mathematicsMode: isMathematics,
-            detected: questionBlocks.length,
-            converted: allQuestions.length,
-            rejected: questionBlocks.length - allQuestions.length
+            detectedNumberedQuestions: detectedBlocks.length,
+            objectiveQuestions: objectiveBlocks.length,
+            convertedQuestions: allQuestions.length,
+            rejectedQuestions:
+                objectiveBlocks.length - allQuestions.length,
+            suppliedAnswerKeyEntries: Object.keys(answerKey).length
         });
 
         return res.status(200).json({
             success: true,
 
-            message: 'Objective questions converted successfully.',
+            message:
+                'Objective questions converted successfully.',
 
             subject: selectedSubject || 'Not specified',
 
             mathematicsMode: isMathematics,
 
-            detectedQuestions: questionBlocks.length,
+            detectedNumberedQuestions: detectedBlocks.length,
+
+            detectedObjectiveQuestions: objectiveBlocks.length,
 
             convertedQuestions: allQuestions.length,
 
             rejectedQuestions:
-                questionBlocks.length - allQuestions.length,
+                objectiveBlocks.length - allQuestions.length,
+
+            answerKeyEntriesFound: Object.keys(answerKey).length,
 
             maximumAllowed: MAX_QUESTIONS,
 
@@ -669,7 +937,10 @@ ${chunk}`
         });
 
     } catch (error) {
-        console.error('Groq Convert Error:', error);
+        console.error(
+            'Groq Convert Error:',
+            error
+        );
 
         return res.status(500).json({
             success: false,
